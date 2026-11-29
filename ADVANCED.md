@@ -95,7 +95,7 @@ next start offers it again. "Reboot to system" sets it back.
      Pro II packages don't have this file, so there it's optional, but if
      present it must match. An R1 package without it, whose system image
      (below) is the R1's and which passes everything else, can be installed
-     with **Install anyway**, after a confirmation. A record naming another
+     with **Install anyway** on the screen that reports it. A record naming another
      player can't be overridden, and the automatic update never overrides.
    - The system image's `/usr/resource/hostname` names this player
      (`HiBy R1` / `HiBy R3PROII`). It's read straight from the chunks by a

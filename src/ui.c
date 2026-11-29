@@ -272,7 +272,7 @@ static void reboot_tick(lv_timer_t *t) {
 	reboot_system();
 }
 
-static void confirm_override(void);
+static void start_update_override(void);
 
 static void update_poll(lv_timer_t *t) {
 	(void)t;
@@ -307,7 +307,7 @@ static void update_poll(lv_timer_t *t) {
 		}
 	}
 	if (s.state == UPDATE_FAILED && s.can_override) {
-		button(btn_row, "Install anyway", confirm_override, true);
+		button(btn_row, "Install anyway", start_update_override, true);
 	}
 	lv_obj_t *b = button(btn_row, "Back", go_back, false);
 	if (s.state != UPDATE_DONE) {
@@ -340,7 +340,7 @@ static void start_update(void) {
 }
 
 // "Install anyway": the same file again, accepted without a compatibility
-// record (update.h).
+// record (update.h). The failure screen is the one warning: no confirmation.
 static void start_update_override(void) {
 	if (!battery_ok()) {
 		return;
@@ -348,15 +348,6 @@ static void start_update_override(void) {
 	override_compat = true;
 	update_is_auto = false;
 	start_update();
-}
-
-static void confirm_override(void) {
-	char msg[256];
-	snprintf(msg, sizeof(msg),
-			 "The package has no compatibility record. Its system image is for the %s. Install it anyway? "
-			 "Everything else is checked again.",
-			 g_model.name);
-	confirm("Install anyway", msg, "Install anyway", start_update_override);
 }
 
 // Installing Zee's bootloader (bootloader.h)
