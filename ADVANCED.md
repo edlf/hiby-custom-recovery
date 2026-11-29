@@ -93,7 +93,10 @@ next start offers it again. "Reboot to system" sets it back.
      before. Together they must add up to `img_size` and hash to `img_md5`.
    - `ota_vN/ota_compatibility.in` starts with `hiby_r1_` on the R1. R3
      Pro II packages don't have this file, so there it's optional, but if
-     present it must match.
+     present it must match. An R1 package without it, whose system image
+     (below) is the R1's and which passes everything else, can be installed
+     with **Install anyway**, after a confirmation. A record naming another
+     player can't be overridden, and the automatic update never overrides.
    - The system image's `/usr/resource/hostname` names this player
      (`HiBy R1` / `HiBy R3PROII`). It's read straight from the chunks by a
      small squashfs reader (`src/squashfs.c`, LZO), touching only a few

@@ -32,6 +32,8 @@
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static update_status_t status;
+// update_start()'s, set before the worker starts.
+static bool allow_no_compat;
 
 void update_get(update_status_t *out) {
 	pthread_mutex_lock(&lock);
@@ -527,11 +529,11 @@ static int check_package(char *dir, size_t dir_size) {
 			return -1;
 		}
 		LOG("update: compatibility %s", v);
-	} else if (g_model.compat_needed) {
-		finish(UPDATE_FAILED, "This package has no compatibility record, so nothing says it is for the %s.",
-			   g_model.name);
-		return -1;
 	}
+	// No record at all: only the system image can say who the package is for,
+	// and the user has to agree (judged below, after every other check).
+	bool no_record = g_model.compat_needed && file_key(path, "compatibility", v, sizeof(v)) != 0;
+	bool system_matches = false;
 
 	image_t img[MAX_IMAGES];
 	snprintf(path, sizeof(path), "%s/ota_update.in", dir);
@@ -597,9 +599,33 @@ static int check_package(char *dir, size_t dir_size) {
 					finish(UPDATE_FAILED, unknown ? "Cannot tell which player this package is for: %s." : "%s", why);
 					return -1;
 				}
+				if (no_record) {
+					finish(UPDATE_FAILED, "Cannot tell which player this package is for: %s.", why);
+					return -1;
+				}
 				LOG("update: %s; the compatibility record decides", why);
+			} else {
+				system_matches = true;
 			}
 		}
+	}
+	if (no_record) {
+		if (!system_matches) {
+			finish(UPDATE_FAILED, "This package has no compatibility record and no system image, so nothing says "
+								  "it is for the %s.",
+				   g_model.name);
+			return -1;
+		}
+		if (!allow_no_compat) {
+			pthread_mutex_lock(&lock);
+			status.can_override = 1;
+			pthread_mutex_unlock(&lock);
+			finish(UPDATE_FAILED, "This package has no compatibility record. Its system image is for the %s. "
+								  "Nothing was written.",
+				   g_model.name);
+			return -1;
+		}
+		LOG("update: no compatibility record: accepted by the user, the system image is a %s", g_model.name);
 	}
 	memcpy(checked_img, img, sizeof(img[0]) * (size_t)n);
 	n_checked = n;
@@ -825,13 +851,14 @@ out:
 	return NULL;
 }
 
-int update_start(const char *path) {
+int update_start(const char *path, bool allow) {
 	pthread_mutex_lock(&lock);
 	if (status.state == UPDATE_RUNNING) {
 		pthread_mutex_unlock(&lock);
 		return -1;
 	}
 	snprintf(requested, sizeof(requested), "%s", path ? path : "");
+	allow_no_compat = allow;
 	memset(&status, 0, sizeof(status));
 	status.state = UPDATE_RUNNING;
 	status.percent = -1;

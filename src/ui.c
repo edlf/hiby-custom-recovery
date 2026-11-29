@@ -272,6 +272,8 @@ static void reboot_tick(lv_timer_t *t) {
 	reboot_system();
 }
 
+static void confirm_override(void);
+
 static void update_poll(lv_timer_t *t) {
 	(void)t;
 	update_status_t s;
@@ -304,6 +306,9 @@ static void update_poll(lv_timer_t *t) {
 			screen_timer = lv_timer_create(reboot_tick, 1000, NULL);
 		}
 	}
+	if (s.state == UPDATE_FAILED && s.can_override) {
+		button(btn_row, "Install anyway", confirm_override, true);
+	}
 	lv_obj_t *b = button(btn_row, "Back", go_back, false);
 	if (s.state != UPDATE_DONE) {
 		lv_group_focus_obj(b);
@@ -313,8 +318,13 @@ static void update_poll(lv_timer_t *t) {
 // The file picked in the browser; empty for <stem>.upt.
 static char chosen_path[512];
 
+// Set only by "Install anyway", for the next start_update().
+static bool override_compat;
+
 static void start_update(void) {
-	if (update_start(chosen_path[0] ? chosen_path : NULL) != 0) {
+	bool allow = override_compat;
+	override_compat = false;
+	if (update_start(chosen_path[0] ? chosen_path : NULL, allow) != 0) {
 		show_message("Error", "An update is already running.");
 		return;
 	}
@@ -327,6 +337,26 @@ static void start_update(void) {
 	lbl_msg = label(scr, "", F24, S.text);
 	btn_row = column(scr);
 	screen_timer = lv_timer_create(update_poll, 100, NULL);
+}
+
+// "Install anyway": the same file again, accepted without a compatibility
+// record (update.h).
+static void start_update_override(void) {
+	if (!battery_ok()) {
+		return;
+	}
+	override_compat = true;
+	update_is_auto = false;
+	start_update();
+}
+
+static void confirm_override(void) {
+	char msg[256];
+	snprintf(msg, sizeof(msg),
+			 "The package has no compatibility record. Its system image is for the %s. Install it anyway? "
+			 "Everything else is checked again.",
+			 g_model.name);
+	confirm("Install anyway", msg, "Install anyway", start_update_override);
 }
 
 // Installing Zee's bootloader (bootloader.h)

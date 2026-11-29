@@ -45,12 +45,20 @@ typedef struct {
 	int percent;	   // of the current phase, -1 when unknown
 	char message[256]; // the outcome, when DONE or FAILED
 	int system_touched; // the normal system's flash was erased at some point
+	// FAILED only because there is no compatibility record, everything else
+	// passed: update_start() with allow_no_compat would install it.
+	int can_override;
 } update_status_t;
 
 // Starts the worker on `path`, or on the card's <stem>.upt when NULL. -1
 // when one is already running. Any .upt can be picked, whatever its name:
 // the compatibility record decides (model.h).
-int update_start(const char *path);
+//
+// allow_no_compat: a package with no compatibility record is accepted, when
+// its system image is this player's. The user's choice, offered after a run
+// that ends with can_override. A record that names another player is refused
+// all the same.
+int update_start(const char *path, bool allow_no_compat);
 
 // One folder of the card for the file browser: its sub-folders and .upt
 // files (nothing else; hidden ones and the system's skipped), folders first,

@@ -55,6 +55,8 @@ Good to know:
 
 - The card is read-only, except while a backup is being written.
 - Updates are refused below 20% battery unless the player is charging.
+- A package with no compatibility record is refused, but if its system is
+  for your player you're offered **Install anyway**.
 - Every update is verified after writing. If it fails, the player keeps
   starting the recovery instead of a broken system.
 
