@@ -6,12 +6,14 @@
 #include "parttable.h"
 #include "storage.h"
 
+#include <dirent.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,6 +24,8 @@
 #define TABLE_FILE "partition-table.bin"
 #define TMP_IMAGE "/tmp/zees-uboot.bin"
 #define TMP_ORIG "/tmp/zees-uboot-orig.bin"
+#define TMP_CARD "/tmp/zees-uboot-card.bin" // the image out of the zip
+#define ZIP_MAX (4 << 20)
 
 // The boot ROM's header at the start of every SPL, stock and Zee's alike.
 static const uint8_t SPL_MAGIC[8] = {0x06, 0x05, 0x04, 0x03, 0x02, 0x55, 0xaa, 0x55};
@@ -102,8 +106,39 @@ bool bootloader_is_zees(void) {
 	return zees_cached == 1;
 }
 
-static void image_path(char *out, size_t size, const char *suffix) {
-	snprintf(out, size, "%s/%s%s", bootloader_dir(), g_model.uboot_image, suffix);
+const char *bootloader_zip_name(void) {
+	static char name[64];
+	snprintf(name, sizeof(name), "%.*s.zip", (int)(strlen(g_model.uboot_image) - 4), g_model.uboot_image); // ".bin"
+	return name;
+}
+
+// The card's <stem>.zip in its top folder, in any case. 0 when there.
+static int find_zip(const char *card, char *out, size_t size) {
+	DIR *d = opendir(card);
+	if (!d) {
+		return -1;
+	}
+	struct dirent *e;
+	int rc = -1;
+	while ((e = readdir(d))) {
+		if (strcasecmp(e->d_name, bootloader_zip_name()) == 0) {
+			snprintf(out, size, "%s/%s", card, e->d_name);
+			rc = 0;
+			break;
+		}
+	}
+	closedir(d);
+	return rc;
+}
+
+bool bootloader_on_card(void) {
+	char card[256], zip[512];
+	if (!storage_card_present() || storage_mount(3, card, sizeof(card)) != 0) {
+		return false;
+	}
+	bool found = find_zip(card, zip, sizeof(zip)) == 0;
+	storage_unmount();
+	return found;
 }
 
 static void table_path(char *out, size_t size, const char *suffix) {
@@ -114,10 +149,9 @@ bool bootloader_can_install(void) {
 	if (!g_model.uboot_installable) {
 		return false;
 	}
-	char p[512], t[512];
-	image_path(p, sizeof(p), "");
+	char t[512];
 	table_path(t, sizeof(t), "");
-	return access(p, R_OK) == 0 && access(t, R_OK) == 0;
+	return access(t, R_OK) == 0;
 }
 
 static uint8_t *load_file(const char *path, size_t *len) {
@@ -181,6 +215,88 @@ static uint8_t *load_checked(const char *path, const char *md5_path, size_t *len
 	return buf;
 }
 
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
+
+static uint32_t crc32_of(const uint8_t *p, size_t n) {
+	uint32_t c = 0xffffffff;
+	for (size_t i = 0; i < n; i++) {
+		c ^= p[i];
+		for (int k = 0; k < 8; k++) {
+			c = c >> 1 ^ (0xedb88320 & -(c & 1));
+		}
+	}
+	return c ^ 0xffffffff;
+}
+
+// The size and CRC32 the zip's central directory records for `entry`.
+static int zip_entry_info(const uint8_t *z, size_t n, const char *entry, uint32_t *size, uint32_t *crc) {
+	if (n < 22) {
+		return -1;
+	}
+	size_t eocd = n - 22;
+	while (le32(z + eocd) != 0x06054b50) {
+		if (eocd == 0 || n - eocd > 22 + 65535) {
+			return -1;
+		}
+		eocd--;
+	}
+	size_t off = le32(z + eocd + 16), el = strlen(entry);
+	for (uint32_t i = le16(z + eocd + 10); i > 0; i--) {
+		if (off + 46 > n || le32(z + off) != 0x02014b50) {
+			return -1;
+		}
+		size_t nl = le16(z + off + 28);
+		if (nl == el && off + 46 + nl <= n && memcmp(z + off + 46, entry, el) == 0) {
+			*crc = le32(z + off + 16);
+			*size = le32(z + off + 24);
+			return 0;
+		}
+		off += 46 + nl + le16(z + off + 30) + le16(z + off + 32);
+	}
+	return -1;
+}
+
+// The image out of the card's zip, checked against the zip's own size and
+// CRC32. NULL with the reason in why.
+static uint8_t *load_from_card(size_t *len, char *why, size_t why_size) {
+	char card[256], zip[512], q[600], cmd[900];
+	if (storage_mount(5, card, sizeof(card)) != 0) {
+		snprintf(why, why_size, "No microSD card could be read.");
+		return NULL;
+	}
+	uint8_t *img = NULL, *z = NULL;
+	size_t zlen = 0;
+	uint32_t want_size = 0, want_crc = 0;
+	if (find_zip(card, zip, sizeof(zip)) != 0) {
+		snprintf(why, why_size, "There is no %s in the top folder of the card.", bootloader_zip_name());
+		goto out;
+	}
+	struct stat st;
+	if (stat(zip, &st) != 0 || st.st_size > ZIP_MAX || !(z = load_file(zip, &zlen)) ||
+		zip_entry_info(z, zlen, g_model.uboot_image, &want_size, &want_crc) != 0) {
+		snprintf(why, why_size, "%s is not a zip holding %s.", bootloader_zip_name(), g_model.uboot_image);
+		goto out;
+	}
+	snprintf(cmd, sizeof(cmd), "unzip -p %s %s > " TMP_CARD, shq(zip, q, sizeof(q)), g_model.uboot_image);
+	int rc = system(cmd);
+	img = load_file(TMP_CARD, len);
+	if (rc != 0 || !img || *len != want_size || crc32_of(img, *len) != want_crc) {
+		LOG("bootloader: unzip exit %d, %zu bytes, zip says %u bytes crc %08x", rc, img ? *len : 0, want_size,
+			want_crc);
+		snprintf(why, why_size, "%s is damaged: the image does not match its CRC.", bootloader_zip_name());
+		free(img);
+		img = NULL;
+		goto out;
+	}
+	LOG("bootloader: %s from %s: %zu bytes, crc %08x ok", g_model.uboot_image, zip, *len, want_crc);
+out:
+	free(z);
+	unlink(TMP_CARD);
+	storage_unmount();
+	return img;
+}
+
 // Erase, write `file` (the whole partition is erased; nandwrite pads the
 // last page) and compare the first len bytes read back with `want`.
 static int write_and_verify(const char *file, const uint8_t *want, size_t len, long long psize) {
@@ -235,12 +351,10 @@ static void *worker(void *arg) {
 	char why[160];
 	bool table_fixed = false;
 
-	phase("Checking the bundled image");
-	image_path(path, sizeof(path), "");
-	image_path(md5_path, sizeof(md5_path), ".md5");
-	img = load_checked(path, md5_path, &img_len);
+	phase("Reading the image from the card");
+	img = load_from_card(&img_len, why, sizeof(why));
 	if (!img) {
-		finish(BL_FAILED, "The bundled bootloader image is missing or corrupt. Nothing was changed.");
+		finish(BL_FAILED, "%s Nothing was changed.", why);
 		goto out;
 	}
 	table_path(path, sizeof(path), "");
@@ -251,12 +365,12 @@ static void *worker(void *arg) {
 		goto out;
 	}
 	if (img_len < PART_TABLE_OFF + PART_TABLE_LEN || memcmp(img, SPL_MAGIC, sizeof(SPL_MAGIC)) != 0) {
-		finish(BL_FAILED, "The bundled image does not start with an SPL. Nothing was changed.");
+		finish(BL_FAILED, "The card's image does not start with an SPL. Nothing was changed.");
 		goto out;
 	}
 	for (int i = 0; i < PART_TABLE_LEN; i++) {
 		if (img[PART_TABLE_OFF + i] != 0xff) {
-			finish(BL_FAILED, "The bundled image carries a partition table of its own. Nothing was changed.");
+			finish(BL_FAILED, "The card's image carries a partition table of its own (the -withparts one?). Nothing was changed.");
 			goto out;
 		}
 	}

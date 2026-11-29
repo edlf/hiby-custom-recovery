@@ -10,16 +10,19 @@
 // (device.h); the stock loader has no fastboot at all. Without it, "Reboot to
 // fastboot" would just start the system, so the menu offers it only with
 // Zee's bootloader, and otherwise offers to install it (on the models where
-// that is allowed, model.h) from the copy pack_recovery.sh puts in the
-// recovery root fs at BOOTLOADER_DIR/<model's image>, with its .md5 beside.
+// that is allowed, model.h) from the microSD card: the recovery carries no
+// bootloader. The card's top folder must hold the release zip build_images.sh
+// makes, u-boot-hiby_<model>.zip; its u-boot-hiby_<model>.bin (the base
+// image, partition table area blank) is taken.
 //
 // The install, on a worker thread:
-//   1. the bundled image: md5 as recorded at packing time, SPL header magic,
-//      fits the partition, its partition table area blank
+//   1. the image from the zip: its size and CRC32 as the zip records them
+//      (checked here: busybox unzip only checks compressed entries), SPL
+//      header magic, fits the partition, its partition table area blank
 //   2. the partition as it is: read whole; refused unless it has a partition
 //      table ("nand" at 0x5800) and no bad block
 //   3. the player's table (0x5800-0x5bff) is checked against the one
-//      bundled beside the image (partition-table.bin, from
+//      in the recovery root fs (BOOTLOADER_DIR/partition-table.bin, from
 //      partitions/<model>.txt, with its .md5): the same partitions in the
 //      same order and places, or nothing is written (parttable.h). The R1's
 //      firmware 2.0 table, with "rootfs" twice, gets entry 4 renamed
@@ -37,8 +40,12 @@
 
 // Reads the partition (once; again after an install).
 bool bootloader_is_zees(void);
-// The bundled image and table are there and this model may install it.
+// This model may install it and the recovery has the table to check against.
 bool bootloader_can_install(void);
+// The zip is on the card's top folder (mounts the card if needed).
+bool bootloader_on_card(void);
+// u-boot-hiby_<model>.zip
+const char *bootloader_zip_name(void);
 
 typedef enum {
 	BL_IDLE = 0,

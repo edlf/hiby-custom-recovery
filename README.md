@@ -47,7 +47,7 @@ player installs an update, or after `fastboot reboot recovery`.
 | Back up partitions | copies the whole flash to a `zees-backup-*` folder on the card |
 | Restore backup | writes partitions back from a backup; you pick which (the bootloader only after a warning) |
 | Reboot to fastboot | only with Zee's bootloader |
-| Install fastboot | installs Zee's bootloader (shown while HiBy's is installed) |
+| Install fastboot | installs Zee's bootloader from the card (shown while HiBy's is installed), [below](#installing-fastboot) |
 | Wipe OTA partition | erases the `ota` partition (boot record, fastboot request, boot logo choice); the player then starts the system |
 | Start ADB | |
 
@@ -57,6 +57,15 @@ Good to know:
 - Updates are refused below 20% battery unless the player is charging.
 - Every update is verified after writing. If it fails, the player keeps
   starting the recovery instead of a broken system.
+
+## Installing fastboot
+
+The recovery carries no bootloader. Copy `u-boot-hiby_<model>.zip` (from
+`output/<model>/`, made by `build_images.sh`) to the top folder of the
+microSD card, as it is, then pick **Advanced → Install fastboot**. Only
+`u-boot-hiby_<model>.bin` inside it is used, and it is checked against the
+zip's size and CRC32 before anything is written. The bootloader being
+replaced is saved on the card.
 
 ## The charger
 

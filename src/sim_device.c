@@ -268,8 +268,8 @@ int uboot_part_write(const char *file) {
 
 int uboot_part_bad_blocks(void) { return getenv("SIM_UBOOT_BAD") ? 1 : 0; }
 
-// The bundled image: $SIM_DIR/share/ (copy output/<model>/u-boot-hiby_<model>.bin
-// and its .md5 there; make sim-share does).
+// What the recovery root fs carries for the bootloader install (the expected
+// partition table): $SIM_DIR/share/. The image itself is on the card.
 const char *bootloader_dir(void) {
 	static char p[512];
 	sim_path(p, sizeof(p), "share");

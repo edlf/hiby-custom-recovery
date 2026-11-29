@@ -378,11 +378,20 @@ static void confirm_bootloader(void) {
 	if (!battery_ok()) {
 		return;
 	}
-	confirm("Install fastboot",
-			"Replaces HiBy's bootloader with Zee's bootloader, which adds USB fastboot (hold Play/Pause at power-on). "
-			"The player's partition table is kept and the old bootloader is saved on the card if there is one. "
-			"If this write fails the player cannot start without Ingenic's USB boot tool.",
-			"Install", start_bootloader);
+	char msg[512];
+	if (!bootloader_on_card()) {
+		snprintf(msg, sizeof(msg),
+				 "The recovery carries no bootloader. Copy %s to the top folder of the microSD card, then try again.",
+				 bootloader_zip_name());
+		show_message("Install fastboot", msg);
+		return;
+	}
+	snprintf(msg, sizeof(msg),
+			 "Replaces HiBy's bootloader with the one in %s on the card, which adds USB fastboot (hold Play/Pause at "
+			 "power-on). The partition table is kept and the old bootloader is saved on the card. If this write fails "
+			 "the player cannot start without Ingenic's USB boot tool.",
+			 bootloader_zip_name());
+	confirm("Install fastboot", msg, "Install", start_bootloader);
 }
 
 // Backup of the partitions to the card (backup.h)

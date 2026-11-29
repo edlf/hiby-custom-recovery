@@ -20,8 +20,8 @@
 //                 system image, stock and Sonix alike ("HiBy R1",
 //                 "HiBy R3PROII"): which player a package is for, whatever
 //                 its compatibility record says (update.c).
-//   uboot_image   Zee's bootloader's file name in the recovery root fs
-//                 (bootloader.h), the base image without a partition table
+//   uboot_image   Zee's bootloader's base image (no partition table), inside
+//                 <stem>.zip on the card (bootloader.h)
 //   uboot_installable  whether the recovery offers to install it
 //   panel_w/h     the framebuffer the model has, only checked to warn
 
