@@ -255,10 +255,9 @@ static void poweroff(void) { device_poweroff(); }
 
 // Update progress
 
-// Set by the automatic update: on success it restarts into the system by
-// itself, like the stock recovery, unless Back is pressed first.
+// After a successful install the recovery restarts into the system by itself,
+// like the stock one, unless Back is pressed first.
 #define AUTO_REBOOT_DELAY_S 5
-static bool update_is_auto;
 static int reboot_left;
 
 static void reboot_tick(lv_timer_t *t) {
@@ -300,11 +299,9 @@ static void update_poll(lv_timer_t *t) {
 	if (s.state == UPDATE_DONE) {
 		lv_bar_set_value(bar, 100, LV_ANIM_OFF);
 		lv_group_focus_obj(button_primary(btn_row, "Reboot to system", reboot_system));
-		if (update_is_auto) {
-			reboot_left = AUTO_REBOOT_DELAY_S;
-			lv_label_set_text_fmt(lbl_phase, "Done. Restarting in %d s", reboot_left);
-			screen_timer = lv_timer_create(reboot_tick, 1000, NULL);
-		}
+		reboot_left = AUTO_REBOOT_DELAY_S;
+		lv_label_set_text_fmt(lbl_phase, "Done. Restarting in %d s", reboot_left);
+		screen_timer = lv_timer_create(reboot_tick, 1000, NULL);
 	}
 	if (s.state == UPDATE_FAILED && s.can_override) {
 		button(btn_row, "Install anyway", start_update_override, true);
@@ -346,7 +343,6 @@ static void start_update_override(void) {
 		return;
 	}
 	override_compat = true;
-	update_is_auto = false;
 	start_update();
 }
 
@@ -894,7 +890,6 @@ static void install(void) {
 			 "Installs %s.upt from the top folder of the microSD card over the current system. The package is "
 			 "checked before anything is written.",
 			 g_model.upt_stem);
-	update_is_auto = false;
 	chosen_path[0] = '\0';
 	confirm("Install update", msg, "Install", start_update);
 }
@@ -944,7 +939,6 @@ static void pick_entry(void *idx_p) {
 		return;
 	}
 	snprintf(chosen_path, sizeof(chosen_path), "%s", files[i].path);
-	update_is_auto = false;
 	char msg[600];
 	snprintf(msg, sizeof(msg),
 			 "Installs /%s%s%s over the current system. It is checked first, including that it is for the %s; "
@@ -1149,7 +1143,6 @@ static int auto_left;
 static lv_obj_t *lbl_count;
 
 static void auto_install_now(void) {
-	update_is_auto = true;
 	if (battery_ok()) {
 		start_update();
 	}

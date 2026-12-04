@@ -57,6 +57,8 @@ Good to know:
 - Updates are refused below 20% battery unless the player is charging.
 - A package with no compatibility record is refused, but if its system is
   for your player you're offered **Install anyway**.
+- After a successful update the player restarts into the system after 5 s;
+  **Back** stays in the recovery.
 - Every update is verified after writing. If it fails, the player keeps
   starting the recovery instead of a broken system.
 

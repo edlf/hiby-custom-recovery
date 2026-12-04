@@ -70,7 +70,8 @@ update, and the recovery behaves like the stock one:
 
 1. A 5 s countdown with "Install now" / "Cancel". Play/Pause and Power cancel.
 2. The update runs.
-3. A 5 s countdown, then a restart into the system. "Back" stays in the recovery.
+3. A 5 s countdown, then a restart into the system (as after any successful
+   install). "Back" stays in the recovery.
 
 If you entered with Volume up, the record still says `ota:kernel`, so the
 menu shows instead.
