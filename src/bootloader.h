@@ -11,7 +11,7 @@
 // fastboot" would just start the system, so the menu offers it only with
 // Zee's bootloader, and otherwise offers to install it (on the models where
 // that is allowed, model.h) from the microSD card: the recovery carries no
-// bootloader. The card's top folder must hold the release zip build_images.sh
+// bootloader. The card's top folder must hold the release zip build_uboot.sh
 // makes, u-boot-hiby_<model>.zip; its u-boot-hiby_<model>.bin (the base
 // image, partition table area blank) is taken.
 //

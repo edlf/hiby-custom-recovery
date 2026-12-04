@@ -65,7 +65,7 @@ Good to know:
 ## Installing fastboot
 
 The recovery carries no bootloader. Copy `u-boot-hiby_<model>.zip` (from
-`output/<model>/`, made by `build_images.sh`) to the top folder of the
+`output/<model>/`, made by `build_uboot.sh`) to the top folder of the
 microSD card, as it is, then pick **Advanced → Install fastboot**. Only
 `u-boot-hiby_<model>.bin` inside it is used, and it is checked against the
 zip's size and CRC32 before anything is written. The bootloader being
@@ -73,69 +73,40 @@ replaced is saved on the card.
 
 ## The charger
 
-The recovery boots without changing how the battery is charged, and touches
-nothing of the main system's: all of this is in `overlay/`, which only the
-recovery's root fs gets.
-
-On the R1 the charger is the AXP2101 PMIC. Its driver's probe writes the
-charger registers whenever it loads (with the stock `axp2101.sh`, a 4.40 V
-end of charge voltage, and its own charge current, input current limit,
-precharge and termination); on the main system Sonix Player puts its own
-back a few seconds later, in the recovery nothing would. So the R1's
-`driver_default_init_script.sh` runs `keep-charger.sh` (both in
-`overlay/r1/module_driver/`) in place of `sh axp2101.sh`: registers 0x16,
-0x61, 0x62, 0x63 and 0x64 are read over I2C before the driver loads and
-written back through its `/sys/class/axp/axp_reg` afterwards, and
-`usb/constant_charge_current_max` (mA) gets the same charge current, which
-the driver applies again after every plug-in. The PMIC keeps its registers
-over a reboot, so this is what the main system left. A charge current of 0
-is not kept. The script creates no file; what it did goes to the console.
-
-On the R3 Pro II the charger is an MP2731, which keeps nothing over a reboot:
-its driver (`kernel/module_drivers/hiby/r3proii/mp2731`) resets the chip and
-sets it from `mp2731.sh` every time it loads, on the main system too. The
-player's charge limit is the driver's, not the chip's, so the recovery
-cannot keep it; its `mp2731.sh` (`overlay/r3proii/module_driver/`, the stock
-one with `charge_limit_percent=80` added) starts the driver at an 80 % limit
-instead, which the driver holds from the fuel gauge on its own.
-
-The overlays are used with the Sonix kernel (`pack_recovery.sh --kernel`,
-what `build_recovery.sh` does by default); `--stock-kernel` keeps HiBy's
-scripts as they are.
+The recovery runs the Sonix 6.6 kernel, so while it runs the charger has
+that kernel's own settings (its device tree), not the ones Sonix Player sets
+on the main system: the player's charge limit does not apply in the
+recovery. It touches nothing of the main system's.
 
 ## Building
 
-From the top of the repository:
+From the top of sonix-tree:
 
 ```sh
-./build_recovery.sh                 # R1, with the Sonix kernel
-./build_recovery.sh --no-build      # repack only, using what's in output/
-./build_recovery.sh --stock-kernel  # keep HiBy's kernel2, build rootfs2 only
+./build_recovery.sh r1              # R1 (both players without a name)
+./build_recovery.sh --no-uboot r1   # without building U-Boot
 ```
 
-The first build needs a dump of the stock recovery from your player
-([how to get it](ADVANCED.md#getting-the-nand-dump)). It also downloads
-and builds its toolchain, which takes a while.
+It builds the 6.6 kernel (kernel2) and a small Buildroot root fs (rootfs2)
+with the app in it. Nothing comes from HiBy's firmware: no NAND dump or
+`.upt` is needed. The first build makes the firmware's Buildroot toolchain,
+which takes a while.
 
 The output is:
 
 - `output/<model>/kernel2-recovery.xImage`
 - `output/<model>/rootfs2-recovery.squashfs`
 
-Only the R1 is supported for now (there's no R3 Pro II dump yet).
-
 ## Flashing
 
 Start Zee's bootloader in fastboot (hold **Play/Pause** at power-on), then
-flash **both** files together:
+flash **both** files together (`./flash_recovery.sh` does it):
 
 ```sh
 fastboot flash kernel2 output/r1/kernel2-recovery.xImage
 fastboot flash rootfs2 output/r1/rootfs2-recovery.squashfs
 fastboot reboot recovery
 ```
-
-With `--stock-kernel`, flash only rootfs2.
 
 To go back to the stock recovery, flash your dump the same way:
 `~/r1-mtd/mtd3` to kernel2 and `~/r1-mtd/mtd4` to rootfs2.

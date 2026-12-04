@@ -11,7 +11,7 @@ How the recovery works inside, for developers. For everyday use see
 - [Backup and restore](#backup-and-restore)
 - [Installing the bootloader](#installing-the-bootloader)
 - [Build details](#build-details)
-- [Getting the NAND dump](#getting-the-nand-dump)
+- [Backing up the stock recovery](#backing-up-the-stock-recovery)
 - [Simulator (PC)](#simulator-pc)
 - [Flashing from the player](#flashing-from-the-player)
 
@@ -212,7 +212,7 @@ bootloader has no fastboot, so with it "Reboot to fastboot" would just
 start the system. That's why the menu shows **Install fastboot** instead.
 
 The recovery carries no bootloader. The image comes from
-`u-boot-hiby_<model>.zip` (`output/<model>/`, made by `build_images.sh`) in
+`u-boot-hiby_<model>.zip` (`output/<model>/`, made by `build_uboot.sh`) in
 the top folder of the card: its entry `u-boot-hiby_<model>.bin`, the base
 image with a blank partition table area. `pack_recovery.sh` only puts the
 table of `partitions/<model>.txt` in the root fs, as
@@ -247,68 +247,56 @@ The install:
 
 ## Build details
 
-`build_recovery.sh` runs these steps (`--help` lists them all):
+`build_recovery.sh` (in sonix-tree) runs these steps (`--help` lists them all):
 
-1. extract the stock recovery root fs from a NAND dump (first time only, see below)
-2. build kernel and U-Boot: `./build_images.sh MODEL`
-3. build the app: `make -C recovery MODEL=MODEL`
-4. pack the image: `./pack_recovery.sh --kernel MODEL`
+1. build the kernel: `./build_kernel.sh MODEL`, the 6.6 one, as kernel2
+2. build U-Boot: `./build_uboot.sh MODEL` (for the card, not the recovery)
+3. build the root fs and the app: `./build_rootfs.sh --recovery`
+4. pack the image: `./pack_recovery.sh MODEL`
 
-### Kernel modules
+The root fs is Buildroot's (`buildroot/configs/sonix_recovery_defconfig`),
+built with the firmware's toolchain. Its start scripts, and the scripts the
+app runs (`recovery_all.sh`, `usb_dev_mass_storage.sh`, adb), are in
+`buildroot/board/hiby/recovery-overlay/`. The 6.6 kernel has every driver
+the recovery uses built in, so there are no modules. Nothing comes from
+HiBy's firmware or from sonix-player.
 
-The Sonix kernel builds in many drivers that HiBy's root fs loads as
-modules (keys, backlight, GPIO, I2C…), and its own modules are built with
-it. So `pack_recovery.sh` assembles `module_driver/` itself, like the Sonix
-firmware packer does for the main system:
-
-1. start from the stock recovery's folder
-2. add the changed loader scripts and `S43wifi_bcm_init_config` from
-   `overlay/<model>/` in this repo (HiBy's scripts as the Sonix firmware
-   ships them: the module list, the Wi-Fi/BT power and touch settings)
-3. add every `.ko` from `output/<model>/modules/`
-4. drop the modules listed in `output/<model>/modules.builtin`, and the
-   scripts that only load them
-
-Nothing comes from sonix-player.
-
-> **Always flash kernel2 and rootfs2 together.** These modules with HiBy's
-> kernel2, or HiBy's modules with this kernel, leave the recovery without
-> keys or a screen.
+> **Always flash kernel2 and rootfs2 together.** This root fs with HiBy's
+> kernel2, or HiBy's root fs with this kernel, does not start.
 
 ### Dependencies
 
-The app needs nothing outside `recovery/`. On first use `make` fetches or
-builds into `deps/` (not in git):
+The app is Buildroot's package `zees-recovery`
+(`buildroot/package/zees-recovery/`), built once per player, against
+Buildroot's FreeType and LVGL 9.6.0 (`sonix-lvgl`). The Makefile refuses a
+device build without `CROSS_CC`.
+
+The simulator (`make host`) fetches into `deps/` (not in git) on first use:
 
 - LVGL 9.6.0 (cloned, and checked to be commit `80ca777e`: `LVGL_COMMIT`)
-- FreeType 2.13.3 (downloaded and checked against its sha256, `FT_SHA256`; built static for the device, and for the PC in `build/host-freetype/`)
-- the cross toolchain (GCC 9, glibc 2.27), built by `rockboxdev/rockboxdev.sh`
-
-The toolchain takes longest. `make toolchain` builds only it, and
-`TOOLCHAIN_DIR=/path/to/rockbox-toolchain` uses one built elsewhere.
+- FreeType 2.13.3 (downloaded and checked against its sha256, `FT_SHA256`; built static for the PC in `build/host-freetype/`)
 
 Other notes:
 
-- `src/glibc_compat.h` pins glibc symbol versions to what the device's glibc 2.22 has.
 - The font, MiSans Regular, is `assets/fonts/default.otf`.
 - `make clean` removes `build/`; `make distclean` also removes `deps/`.
 
-## Getting the NAND dump
+## Backing up the stock recovery
 
-The stock recovery (kernel2 + rootfs2) isn't in HiBy's `.upt` files; it has
-to come from the player's flash. From a root adb shell on stock firmware:
+Before the first flash, keep a copy of HiBy's recovery (kernel2 + rootfs2):
+the only way back to it. From a root adb shell on stock firmware:
 
 ```sh
-adb shell cat /proc/mtd                            # mtd4 must be "rootfs2" (or a second "rootfs")
-mkdir -p ~/r1-mtd && adb exec-out cat /dev/mtd4 > ~/r1-mtd/mtd4
+adb shell cat /proc/mtd                            # mtd3 "kernel2", mtd4 "rootfs2" (or a second "rootfs")
+mkdir -p ~/r1-mtd
+adb exec-out cat /dev/mtd3 > ~/r1-mtd/mtd3
+adb exec-out cat /dev/mtd4 > ~/r1-mtd/mtd4
 ```
 
 If adbd is too old for `exec-out`, run `cat /dev/mtd4 > /mnt/sd_0/mtd4` on
 the player and copy the file off the card. Don't use `/tmp`, it's RAM.
-
-`build_recovery.sh` looks in `~/<model>-mtd/` (or `--dump DIR`) and only
-needs `mtd4`. Once Zee's Recovery is installed, **Back up partitions**
-writes the same files to the card.
+Once Zee's Recovery is installed, **Back up partitions** writes the same
+files to the card.
 
 ## Simulator (PC)
 
@@ -346,7 +334,7 @@ Reboot and power off quit the simulator.
 | `$SIM_DIR/data/` | what a factory reset empties |
 | `$SIM_DIR/mtd0` | the `uboot` partition; a stock stand-in is created if missing (copy `~/r1-mtd/mtd0` for the real one) |
 | `$SIM_DIR/mtd1` … `mtd6` | other partitions, created empty (sparse) if missing; link `~/r1-mtd/mtdN` for real data |
-| `$SIM_DIR/share/` | `partition-table.bin` (`build/parttable-<model>.bin` from `./build_images.sh`) with its `.md5` (just the md5 on one line). The bootloader zip goes in `$SIM_DIR/sd/` |
+| `$SIM_DIR/share/` | `partition-table.bin` (`build/parttable-<model>.bin` from `./build_uboot.sh`) with its `.md5` (just the md5 on one line). The bootloader zip goes in `$SIM_DIR/sd/` |
 
 A restore writes `$SIM_DIR/mtdN`. If that's a link (to `~/r1-mtd`, say),
 it's replaced by a copy first, so your dump is never overwritten.
@@ -389,7 +377,7 @@ SIM_FAIL_WRITE=1 recovery/build/host-r1/zees_recovery_sim --shots /tmp/shots \
 
 Instead of fastboot, you can flash from a root shell on the player. On the
 R1, kernel2 is `mtd3` and rootfs2 is `mtd4` (`rootfs2` in `/proc/mtd`,
-or a second `rootfs` with an older partition table):
+or a second `rootfs` with an older partition table). Both together:
 
 ```sh
 flash_erase /dev/mtd3 0 0 && nandwrite -p /dev/mtd3 kernel2-recovery.xImage

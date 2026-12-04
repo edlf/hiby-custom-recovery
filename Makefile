@@ -1,24 +1,23 @@
 # Zee's Recovery.
 #
-#   make                 MODEL=r1 (default)  -> build/r1/zees_recovery
-#   make MODEL=r3proii                       -> build/r3proii/zees_recovery
 #   make host [MODEL=..]                     -> build/host-<model>/zees_recovery_sim
 #                                               (the PC simulator, see src/sim_platform.c)
 #   make shots                               host build, then screenshots of every
 #                                               screen into build/shots-<model>/
-#   make toolchain                           only the cross toolchain (deps/)
 #   make clean                               build/; make distclean also deps/
 #
-# Everything it builds with is fetched or built here, under deps/ (not in
+# The device build is Buildroot's: sonix-tree's package/zees-recovery runs
+#   make MODEL=r1|r3proii CROSS_CC=... CROSS_STRIP=... PKG_CONFIG_TARGET=... LVGL_DIR=...
+#                                            -> build/<model>/zees_recovery
+# with Buildroot's compiler, its FreeType (through pkg-config) and its LVGL
+# (sonix-lvgl). From sonix-tree: ./build_recovery.sh.
+#
+# The simulator's LVGL and FreeType are fetched here, under deps/ (not in
 # git), on first use:
-#   deps/rockbox-toolchain/  the cross toolchain (GCC 9, glibc 2.27), built by
-#                            rockboxdev/rockboxdev.sh: an hour or so, once.
-#                            TOOLCHAIN_DIR=... uses one built elsewhere.
 #   deps/lvgl/               LVGL $(LVGL_VER), cloned (the folder has to be
 #                            called lvgl: sources include "lvgl/lvgl.h")
-#   deps/freetype-target/    FreeType $(FT_VER), static, for the MiSans face
-#                            (src/style.c); the simulator gets a host build of
-#                            the same source in build/host-freetype/
+#   build/host-freetype/     FreeType $(FT_VER), static, for the MiSans face
+#                            (src/style.c)
 # LVGL is built once into build/lvgl/ and shared by both models.
 
 MODEL ?= r1
@@ -28,21 +27,27 @@ LVGL_VER = 9.6.0
 # the commit tag v$(LVGL_VER) has to point to
 LVGL_COMMIT = 80ca777e37a2b176770726a02e07a6fb79ef0b39
 LVGL_DIR ?= $(DEPS)/lvgl
-TOOLCHAIN_DIR ?= $(DEPS)/rockbox-toolchain
-CROSS ?= $(TOOLCHAIN_DIR)/bin/mipsel-rockbox-linux-gnu-
 FT_VER = 2.13.3
 FT_SHA256 = 0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
 FT_TARBALL = $(DEPS)/freetype-$(FT_VER).tar.xz
 FT_URL = https://download.savannah.gnu.org/releases/freetype/freetype-$(FT_VER).tar.xz
 FT_URL_MIRROR = https://downloads.sourceforge.net/project/freetype/freetype2/$(FT_VER)/freetype-$(FT_VER).tar.xz
 FT_SRC = $(DEPS)/freetype-$(FT_VER)
-FT_TARGET = $(DEPS)/freetype-target
 # The face the recovery draws with: MiSans Regular, bundled into the root fs
 # by pack_recovery.sh and used by the simulator.
 FONT = $(CURDIR)/assets/fonts/default.otf
-CC = $(CROSS)gcc
-STRIP = $(CROSS)strip
-READELF = $(CROSS)readelf
+
+# The device build: Buildroot's compiler and FreeType.
+CROSS_CC ?=
+CROSS_STRIP ?=
+PKG_CONFIG_TARGET ?= pkg-config
+ifeq ($(filter host shots clean distclean,$(MAKECMDGOALS)),)
+ifeq ($(CROSS_CC),)
+$(error the device build is Buildroot's: ./build_recovery.sh in sonix-tree (or give CROSS_CC, CROSS_STRIP, PKG_CONFIG_TARGET and LVGL_DIR); `make host` builds the simulator)
+endif
+FT_CFLAGS := $(shell $(PKG_CONFIG_TARGET) --cflags freetype2)
+FT_LIBS := $(shell $(PKG_CONFIG_TARGET) --libs freetype2)
+endif
 
 # LVGL is cloned before the source list below is read (not for `make clean`
 # or `make distclean`), and has to be the pinned commit: a moved tag or a
@@ -80,19 +85,15 @@ $(file > $(VERSION_STAMP),$(VERSION))
 endif
 endif
 
-# -march=mips32r2: the toolchain is configured without --with-arch.
+# -march=mips32r2: what the X1600 runs (Buildroot's compiler says it too).
 # -mno-madd4: the X1600 has no fused multiply-add (madd.s/msub.s would trap).
-# src/glibc_compat.h: the device has glibc 2.22, the toolchain 2.27; it pins
-# the old symbol versions, and check-abi below catches one the device would
-# not have.
 CFLAGS = -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -MMD -MP -D_FILE_OFFSET_BITS=64 \
 		 -march=mips32r2 -mno-madd4 -ffunction-sections -fdata-sections \
-		 -include $(CURDIR)/src/glibc_compat.h \
-		 -I$(CURDIR) -I$(LVGL_DIR)/.. -I$(LVGL_DIR) -I$(FT_TARGET)/include/freetype2 -DLV_CONF_INCLUDE_SIMPLE=1
+		 -I$(CURDIR) -I$(LVGL_DIR)/.. -I$(LVGL_DIR) $(FT_CFLAGS) -DLV_CONF_INCLUDE_SIMPLE=1
 LVGL_CFLAGS = $(filter-out -Wextra -Wno-unused-parameter,$(CFLAGS)) -w
 APP_CFLAGS = $(CFLAGS) $(MODEL_DEF) -DZEES_RECOVERY_VERSION='"$(VERSION)"'
-LDFLAGS = -static-libgcc -Wl,--gc-sections
-LDLIBS = $(FT_TARGET)/lib/libfreetype.a -lpthread -lm
+LDFLAGS = -Wl,--gc-sections
+LDLIBS = $(FT_LIBS) -lpthread -lm
 
 BUILD = build/$(MODEL)
 BIN = $(BUILD)/zees_recovery
@@ -109,24 +110,11 @@ HW_SRCS := src/device.c src/storage.c src/input.c
 APP_SRCS := $(filter-out $(SIM_SRCS),$(APP_SRCS))
 APP_OBJS = $(APP_SRCS:src/%.c=$(BUILD)/%.o)
 
-.PHONY: all clean distclean check-abi host shots toolchain
+.PHONY: all clean distclean host shots
 all: $(BIN)
 
 $(LVGL_DIR)/lvgl.h:
 	@echo "no LVGL in $(LVGL_DIR) (the clone failed?)" >&2; exit 1
-
-# The toolchain, once (rockboxdev.sh downloads and builds binutils, GCC and
-# glibc; its scratch goes in build/rbdev/). Only a prerequisite when CC is
-# that toolchain's own: a CROSS= or CC= pointing elsewhere is used as it is.
-TOOLCHAIN_GCC = $(TOOLCHAIN_DIR)/bin/mipsel-rockbox-linux-gnu-gcc
-TOOLCHAIN_DEP = $(filter $(TOOLCHAIN_GCC),$(CC))
-
-toolchain: $(TOOLCHAIN_GCC)
-
-$(TOOLCHAIN_GCC):
-	@echo "building the cross toolchain into $(TOOLCHAIN_DIR) (once; this takes a while)"
-	@mkdir -p build/rbdev
-	cd build/rbdev && RBDEV_HOST_PREFIX=$(TOOLCHAIN_DIR) $(CURDIR)/rockboxdev/rockboxdev.sh
 
 $(FT_TARBALL):
 	@mkdir -p $(DEPS)
@@ -138,46 +126,19 @@ $(FT_TARBALL):
 $(FT_SRC)/configure: $(FT_TARBALL)
 	rm -rf $(FT_SRC) && tar -C $(DEPS) -xf $(FT_TARBALL) && touch $@
 
-# FreeType for the device, static (the root fs has no libfreetype.so), built
-# out of tree so the host build can use the same source. configure wants the
-# toolchain on PATH to find ar and ranlib under their triplet names.
-$(FT_TARGET)/lib/libfreetype.a: $(FT_SRC)/configure | $(TOOLCHAIN_DEP)
-	@echo "building FreeType $(FT_VER) for the device into $(FT_TARGET)"
-	@rm -rf build/target-freetype && mkdir -p build/target-freetype
-	@cd build/target-freetype && PATH="$(TOOLCHAIN_DIR)/bin:$$PATH" sh $(FT_SRC)/configure \
-		--host=mipsel-rockbox-linux-gnu --prefix=$(FT_TARGET) --disable-shared --enable-static \
-		--with-zlib=no --with-bzip2=no --with-png=no --with-harfbuzz=no --with-brotli=no \
-		CC=$(CC) CFLAGS="-O2 -march=mips32r2 -mplt" AR=$(CROSS)ar RANLIB=$(CROSS)ranlib \
-		>configure.log 2>&1 && \
-		PATH="$(TOOLCHAIN_DIR)/bin:$$PATH" $(MAKE) >make.log 2>&1 && \
-		PATH="$(TOOLCHAIN_DIR)/bin:$$PATH" $(MAKE) install >install.log 2>&1 || \
-		{ echo "FreeType device build failed, see build/target-freetype/*.log" >&2; exit 1; }
-
-$(APP_OBJS) $(LVGL_OBJS): | $(FT_TARGET)/lib/libfreetype.a
-
 $(BIN): $(APP_OBJS) $(LVGL_OBJS)
 	@echo "link $@"
-	@$(CC) $(LDFLAGS) -o $@.debug $^ $(LDLIBS)
-	$(STRIP) -o $@ $@.debug
-	@$(MAKE) --no-print-directory check-abi
+	@$(CROSS_CC) $(LDFLAGS) -o $@.debug $^ $(LDLIBS)
+	$(CROSS_STRIP) -o $@ $@.debug
 	@echo "built $@ ($(MODEL), $(VERSION), $$(du -h $@ | cut -f1)); symbols in $@.debug"
 
 $(BUILD)/%.o: src/%.c lv_conf.h | $(LVGL_DIR)/lvgl.h
 	@mkdir -p $(dir $@)
-	$(CC) $(APP_CFLAGS) -c $< -o $@
+	$(CROSS_CC) $(APP_CFLAGS) -c $< -o $@
 
 build/lvgl/%.o: $(LVGL_DIR)/src/%.c lv_conf.h
 	@mkdir -p $(dir $@)
-	@$(CC) $(LVGL_CFLAGS) -c $< -o $@
-
-check-abi:
-	@bad=$$($(READELF) --dyn-syms -W $(BIN) | grep -o '@GLIBC_[0-9.]*' | sort -u | \
-		awk -F'[_.]' '$$2 > 2 || ($$2 == 2 && $$3 > 22)'); \
-	if [ -n "$$bad" ]; then \
-		echo "*** $(BIN) needs glibc symbols the device (2.22) does not have:" $$bad; \
-		echo "*** add a .symver to src/glibc_compat.h"; \
-		rm -f $(BIN); exit 1; \
-	fi; echo "check-abi: nothing beyond glibc 2.22"
+	@$(CROSS_CC) $(LVGL_CFLAGS) -c $< -o $@
 
 # ---------------------------------------------------------------------------
 # The simulator, built with the PC's own gcc. SDL2 (libsdl2-dev) gives it a
@@ -231,7 +192,7 @@ shots: $(HOST_BIN)
 	rm -rf build/shots-$(MODEL)
 	cd $(HOST_BUILD_DIR) && ./zees_recovery_sim --shots $(CURDIR)/build/shots-$(MODEL)
 
-# build/ only: deps/ (toolchain, LVGL, FreeType) stays, `make distclean` too.
+# build/ only: deps/ (LVGL, FreeType) stays; `make distclean` removes it too.
 clean:
 	rm -rf build
 
