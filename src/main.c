@@ -57,7 +57,7 @@ static void pan_after_render(lv_event_t *e) {
 
 #ifndef HOST_BUILD
 // The card being repaired at start-up (storage_check_dirty()): a page of text
-// in the recovery's colours, drawn and lit before fsck.exfat runs, since the
+// in the recovery's colours, drawn and lit before the fsck runs, since the
 // menu does not exist yet and the backlight is still off. It goes when the
 // repair is over and the menu is built over the same screen.
 static lv_display_t *notice_disp;

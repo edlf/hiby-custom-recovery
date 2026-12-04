@@ -190,18 +190,70 @@ bool storage_exported(void) { return exported; }
 
 // The exFAT boot sector's VolumeDirty bit (VolumeFlags, little-endian at
 // offset 106, bit 1), after the "EXFAT   " file system name at offset 3.
-static bool exfat_dirty(const char *dev) {
+static bool exfat_dirty(const unsigned char *boot) {
+	if (memcmp(boot + 3, "EXFAT   ", 8) != 0) {
+		return false;
+	}
+	return ((boot[106] | (unsigned)boot[107] << 8) & 0x0002) != 0;
+}
+
+// A FAT12/16/32 boot sector's FAT_STATE_DIRTY bit (0x01 in its state byte),
+// which the kernel's vfat driver sets when it mounts the volume writable and
+// clears on a clean unmount. The state byte follows the drive number in the
+// extended BPB: offset 37 on FAT12/16, 65 on FAT32 (whose 16-bit FAT size at
+// offset 22 is 0); it is only that when the extended boot signature (0x29, or
+// the older 0x28) comes after it. The BPB checks keep a partition table -- the
+// card's whole disk, read after its first partition -- and an exFAT boot
+// sector (zeros where the BPB would be) from passing for one.
+static bool fat_dirty(const unsigned char *boot) {
+	unsigned bps = boot[11] | (unsigned)boot[12] << 8;
+	unsigned spc = boot[13];
+	unsigned reserved = boot[14] | (unsigned)boot[15] << 8;
+	unsigned fats = boot[16];
+	unsigned media = boot[21];
+	if ((bps != 512 && bps != 1024 && bps != 2048 && bps != 4096) || spc == 0 ||
+		(spc & (spc - 1)) != 0 || reserved == 0 || fats == 0 || fats > 2 ||
+		(media != 0xF0 && media < 0xF8)) {
+		return false;
+	}
+	unsigned state = (boot[22] | boot[23]) == 0 ? 65 : 37;
+	if (boot[state + 1] != 0x29 && boot[state + 1] != 0x28) {
+		return false;
+	}
+	return (boot[state] & 0x01) != 0;
+}
+
+// What repairs a card left dirty, and how its exit status reads.
+typedef struct {
+	const char *fs;   // for the log
+	const char *prog; // the fsck
+	const char *opt;  // answer everything, nobody is there to
+	bool fat;         // fsck.fat's exit status, not fsck.exfat's
+} card_fsck_t;
+
+static const card_fsck_t FSCK_EXFAT = {"exFAT", "/usr/sbin/fsck.exfat", "-y", false};
+static const card_fsck_t FSCK_FAT = {"FAT", "/sbin/fsck.fat", "-a", true};
+
+// The repair dev needs, or NULL for a clean card or a file system this does
+// not check. A clean card costs one 512-byte read.
+static const card_fsck_t *dirty_fsck(const char *dev) {
 	int fd = open(dev, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
-		return false;
+		return NULL;
 	}
 	unsigned char boot[512];
 	ssize_t got = pread(fd, boot, sizeof(boot), 0);
 	close(fd);
-	if (got != (ssize_t)sizeof(boot) || memcmp(boot + 3, "EXFAT   ", 8) != 0) {
-		return false;
+	if (got != (ssize_t)sizeof(boot)) {
+		return NULL;
 	}
-	return ((boot[106] | (unsigned)boot[107] << 8) & 0x0002) != 0;
+	if (exfat_dirty(boot)) {
+		return &FSCK_EXFAT;
+	}
+	if (fat_dirty(boot)) {
+		return &FSCK_FAT;
+	}
+	return NULL;
 }
 
 void storage_check_dirty(int timeout_s, void (*notice)(bool repairing)) {
@@ -217,21 +269,32 @@ void storage_check_dirty(int timeout_s, void (*notice)(bool repairing)) {
 				continue;
 			}
 			any = true;
-			if (!exfat_dirty(dev)) {
+			const card_fsck_t *fsck = dirty_fsck(dev);
+			if (!fsck) {
 				continue;
 			}
-			if (access("/usr/sbin/fsck.exfat", X_OK) != 0) {
-				LOG("storage: %s was not unmounted cleanly and there is no fsck.exfat", dev);
+			if (access(fsck->prog, X_OK) != 0) {
+				LOG("storage: %s (%s) was not unmounted cleanly and there is no %s", dev, fsck->fs,
+					fsck->prog);
 				return;
 			}
-			LOG("storage: %s was not unmounted cleanly; repairing it", dev);
+			LOG("storage: %s (%s) was not unmounted cleanly; repairing it", dev, fsck->fs);
 			if (notice) {
 				notice(true);
 			}
-			// fsck: 0 clean, 1 errors corrected, 4 errors left, 8 failed.
-			int rc = run("/usr/sbin/fsck.exfat -y %s", dev);
-			LOG("storage: %s: fsck.exfat %s (%d)", dev,
-				rc == 0 ? "found nothing wrong" : rc == 1 ? "corrected errors" : "could not repair it", rc);
+			int rc = run("%s %s %s", fsck->prog, fsck->opt, dev);
+			const char *how;
+			if (fsck->fat) {
+				// fsck.fat: 0 nothing changed, 1 repaired -- clearing the
+				// dirty bit is a change, so a dirty card nearly always gets 1
+				// -- or stopped by an error it could not get past (its output
+				// says which), 2 usage.
+				how = rc == 0 ? "found nothing wrong" : rc == 1 ? "repaired it" : "could not repair it";
+			} else {
+				// fsck.exfat: 0 clean, 1 errors corrected, 4 errors left, 8 failed.
+				how = rc == 0 ? "found nothing wrong" : rc == 1 ? "corrected errors" : "could not repair it";
+			}
+			LOG("storage: %s: %s %s (%d)", dev, fsck->prog, how, rc);
 			if (notice) {
 				notice(false);
 			}
