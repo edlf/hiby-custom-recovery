@@ -35,6 +35,16 @@ int storage_set_writable(bool rw);
 
 void storage_unmount(void);
 
+// A card left dirty -- an exFAT volume that was not unmounted cleanly, which
+// the player's system does after a power cut or a hang -- is checked and
+// repaired with fsck.exfat before anything here reads it, since a damaged
+// directory can make the .upt files and backups on it unreadable. Waits up
+// to timeout_s for the card's node. `notice` (may be NULL) is called with
+// true before the repair starts and false once it is over; nothing is called
+// for a clean card, a FAT one or no card. Run once, at start-up: this app only
+// ever mounts the card read-only, so it cannot leave it dirty itself.
+void storage_check_dirty(int timeout_s, void (*notice)(bool repairing));
+
 // USB mass storage (device.h): the card goes to the PC. storage_export()
 // unmounts it wherever it is mounted (0 when nothing is left mounted);
 // while exported storage_mount() refuses, so nothing here writes to a card

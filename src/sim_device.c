@@ -594,6 +594,11 @@ void storage_unexport(void) { sim_exported = false; }
 bool storage_exported(void) { return sim_exported; }
 const char *storage_card_disk(void) { return storage_card_present() ? "/dev/mmcblk0" : NULL; }
 
+void storage_check_dirty(int timeout_s, void (*notice)(bool repairing)) {
+	(void)timeout_s;
+	(void)notice; // the simulator's card is a folder: never dirty
+}
+
 int storage_mount(int timeout_s, char *mnt, size_t mnt_size) {
 	(void)timeout_s;
 	if (sim_exported) {

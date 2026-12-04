@@ -1,8 +1,10 @@
 #include "storage.h"
 
+#include "device.h"
 #include "log.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mount.h>
@@ -185,3 +187,59 @@ int storage_export(void) {
 void storage_unexport(void) { exported = false; }
 
 bool storage_exported(void) { return exported; }
+
+// The exFAT boot sector's VolumeDirty bit (VolumeFlags, little-endian at
+// offset 106, bit 1), after the "EXFAT   " file system name at offset 3.
+static bool exfat_dirty(const char *dev) {
+	int fd = open(dev, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return false;
+	}
+	unsigned char boot[512];
+	ssize_t got = pread(fd, boot, sizeof(boot), 0);
+	close(fd);
+	if (got != (ssize_t)sizeof(boot) || memcmp(boot + 3, "EXFAT   ", 8) != 0) {
+		return false;
+	}
+	return ((boot[106] | (unsigned)boot[107] << 8) & 0x0002) != 0;
+}
+
+void storage_check_dirty(int timeout_s, void (*notice)(bool repairing)) {
+	char mnt[256];
+	if (find_existing(mnt, sizeof(mnt)) == 0) {
+		return; // somebody else's mount: not checked under it
+	}
+	for (int waited = 0; waited <= timeout_s * 10; waited++) {
+		bool any = false;
+		for (size_t i = 0; i < sizeof(CANDIDATES) / sizeof(CANDIDATES[0]); i++) {
+			const char *dev = CANDIDATES[i];
+			if (access(dev, F_OK) != 0) {
+				continue;
+			}
+			any = true;
+			if (!exfat_dirty(dev)) {
+				continue;
+			}
+			if (access("/usr/sbin/fsck.exfat", X_OK) != 0) {
+				LOG("storage: %s was not unmounted cleanly and there is no fsck.exfat", dev);
+				return;
+			}
+			LOG("storage: %s was not unmounted cleanly; repairing it", dev);
+			if (notice) {
+				notice(true);
+			}
+			// fsck: 0 clean, 1 errors corrected, 4 errors left, 8 failed.
+			int rc = run("/usr/sbin/fsck.exfat -y %s", dev);
+			LOG("storage: %s: fsck.exfat %s (%d)", dev,
+				rc == 0 ? "found nothing wrong" : rc == 1 ? "corrected errors" : "could not repair it", rc);
+			if (notice) {
+				notice(false);
+			}
+			return;
+		}
+		if (any) {
+			return; // the card is there and nothing on it is dirty
+		}
+		usleep(100 * 1000);
+	}
+}
