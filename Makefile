@@ -47,6 +47,9 @@ $(error the device build is Buildroot's: ./build_recovery.sh in sonix-tree (or g
 endif
 FT_CFLAGS := $(shell $(PKG_CONFIG_TARGET) --cflags freetype2)
 FT_LIBS := $(shell $(PKG_CONFIG_TARGET) --libs freetype2)
+# libzstd, for zstd-compressed system images (src/squashfs.c)
+ZSTD_CFLAGS := $(shell $(PKG_CONFIG_TARGET) --cflags libzstd) -DSQ_HAVE_ZSTD=1
+ZSTD_LIBS := $(shell $(PKG_CONFIG_TARGET) --libs libzstd)
 endif
 
 # LVGL is cloned before the source list below is read (not for `make clean`
@@ -91,9 +94,9 @@ CFLAGS = -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -MMD 
 		 -march=mips32r2 -mno-madd4 -ffunction-sections -fdata-sections \
 		 -I$(CURDIR) -I$(LVGL_DIR)/.. -I$(LVGL_DIR) $(FT_CFLAGS) -DLV_CONF_INCLUDE_SIMPLE=1
 LVGL_CFLAGS = $(filter-out -Wextra -Wno-unused-parameter,$(CFLAGS)) -w
-APP_CFLAGS = $(CFLAGS) $(MODEL_DEF) -DZEES_RECOVERY_VERSION='"$(VERSION)"'
+APP_CFLAGS = $(CFLAGS) $(ZSTD_CFLAGS) $(MODEL_DEF) -DZEES_RECOVERY_VERSION='"$(VERSION)"'
 LDFLAGS = -Wl,--gc-sections
-LDLIBS = $(FT_LIBS) -lpthread -lm
+LDLIBS = $(FT_LIBS) $(ZSTD_LIBS) -lpthread -lm
 
 BUILD = build/$(MODEL)
 BIN = $(BUILD)/zees_recovery
@@ -148,6 +151,10 @@ HOST_CC ?= gcc
 SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
 SDL_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
 HAVE_SDL := $(if $(SDL_LIBS),1,0)
+# libzstd (libzstd-dev), if the PC has it: without it the simulator reads
+# only LZO system images.
+HOST_ZSTD_LIBS := $(shell pkg-config --libs libzstd 2>/dev/null)
+HAVE_ZSTD := $(if $(HOST_ZSTD_LIBS),1,0)
 HOST_BUILD_DIR = build/host-$(MODEL)
 HOST_BIN = $(HOST_BUILD_DIR)/zees_recovery_sim
 HOST_FT = $(CURDIR)/build/host-freetype/install
@@ -155,6 +162,7 @@ HOST_CFLAGS_BASE = -O1 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -DHOST_BUILD=1 -
 				   -I$(CURDIR) -I$(LVGL_DIR)/.. -I$(LVGL_DIR) -I$(HOST_FT)/include/freetype2 \
 				   -DLV_CONF_INCLUDE_SIMPLE=1 $(SDL_CFLAGS)
 HOST_CFLAGS = $(HOST_CFLAGS_BASE) -Wextra -Wno-unused-parameter -Wno-format-truncation $(MODEL_DEF) \
+			  -DSQ_HAVE_ZSTD=$(HAVE_ZSTD) $(shell pkg-config --cflags libzstd 2>/dev/null) \
 			  -DZEES_RECOVERY_VERSION='"$(VERSION) (simulator)"' \
 			  -DSIM_FONT_FILE='"$(FONT)"'
 HOST_SRCS = $(filter-out $(HW_SRCS),$(ALL_SRCS))
@@ -177,8 +185,8 @@ $(HOST_OBJS) $(HOST_LVGL_OBJS): | $(HOST_FT)/lib/libfreetype.a
 
 $(HOST_BIN): $(HOST_OBJS) $(HOST_LVGL_OBJS)
 	@echo "link $@"
-	@$(HOST_CC) -o $@ $^ $(HOST_FT)/lib/libfreetype.a $(SDL_LIBS) -lz -lpthread -lm
-	@echo "built $@ ($(MODEL), SDL window: $(if $(filter 1,$(HAVE_SDL)),yes,no - install libsdl2-dev))"
+	@$(HOST_CC) -o $@ $^ $(HOST_FT)/lib/libfreetype.a $(SDL_LIBS) $(HOST_ZSTD_LIBS) -lz -lpthread -lm
+	@echo "built $@ ($(MODEL), SDL window: $(if $(filter 1,$(HAVE_SDL)),yes,no - install libsdl2-dev), zstd images: $(if $(filter 1,$(HAVE_ZSTD)),yes,no - install libzstd-dev))"
 
 $(HOST_BUILD_DIR)/%.o: src/%.c lv_conf.h | $(LVGL_DIR)/lvgl.h
 	@mkdir -p $(dir $@)

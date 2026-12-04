@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if SQ_HAVE_ZSTD
+#include <zstd.h>
+#endif
+
 // ---------------------------------------------------------------------------
 // LZO1X decompression (the format squashfs' "lzo" compressor writes), with
 // every read and write checked against the buffers. 0 on success, *out_len
@@ -149,6 +153,7 @@ static int lzo1x_decompress(const uint8_t *in, size_t in_len, uint8_t *out, size
 
 #define SQ_MAGIC 0x73717368u
 #define SQ_COMP_LZO 3
+#define SQ_COMP_ZSTD 6
 #define META_SIZE 8192
 #define MAX_BLOCK (1u << 20)
 
@@ -164,6 +169,32 @@ typedef struct {
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t le64(const uint8_t *p) { return (uint64_t)le32(p) | (uint64_t)le32(p + 4) << 32; }
+
+// One compressed block, with the image's compressor: into out (*out_len bytes
+// at most), *out_len set to what was produced. 0 on success. A zstd block is
+// one whole frame (mksquashfs compresses each block on its own).
+static int decompress(const sq_t *s, const uint8_t *in, size_t in_len, uint8_t *out, size_t *out_len) {
+	switch (s->comp) {
+	case SQ_COMP_LZO:
+		return lzo1x_decompress(in, in_len, out, out_len);
+#if SQ_HAVE_ZSTD
+	case SQ_COMP_ZSTD: {
+		size_t n = ZSTD_decompress(out, *out_len, in, in_len);
+		if (ZSTD_isError(n)) {
+			return -1;
+		}
+		*out_len = n;
+		return 0;
+	}
+#endif
+	default:
+		return -1;
+	}
+}
+
+static bool comp_supported(uint16_t comp) {
+	return comp == SQ_COMP_LZO || (SQ_HAVE_ZSTD && comp == SQ_COMP_ZSTD);
+}
 
 // A data or fragment block: `size` as squashfs stores it (bit 24 set: stored
 // as is). Into out (block_size bytes); its length, or -1.
@@ -184,7 +215,7 @@ static long read_block(sq_t *s, uint64_t at, uint32_t size, uint8_t *out) {
 		return (long)size;
 	}
 	size_t n = s->block_size;
-	int rc = lzo1x_decompress(in, size, out, &n);
+	int rc = decompress(s, in, size, out, &n);
 	free(in);
 	return rc == 0 ? (long)n : -1;
 }
@@ -211,7 +242,7 @@ static long read_meta(sq_t *s, uint64_t at, uint8_t *out, uint64_t *next) {
 		return -1;
 	}
 	size_t n = META_SIZE;
-	return lzo1x_decompress(in, size, out, &n) == 0 ? (long)n : -1;
+	return decompress(s, in, size, out, &n) == 0 ? (long)n : -1;
 }
 
 // Reading through a metadata table: `len` bytes from (block at, offset).
@@ -379,7 +410,7 @@ int squashfs_read_file(squashfs_read_fn read, void *ctx, const char *path, char 
 	s.inode_table = le64(sb + 64);
 	s.dir_table = le64(sb + 72);
 	s.frag_table = le64(sb + 80);
-	if (s.comp != SQ_COMP_LZO || s.block_size == 0 || s.block_size > MAX_BLOCK) {
+	if (!comp_supported(s.comp) || s.block_size == 0 || s.block_size > MAX_BLOCK) {
 		return -1;
 	}
 
