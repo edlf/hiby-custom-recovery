@@ -404,7 +404,7 @@ static void confirm_bootloader(void) {
 		return;
 	}
 	snprintf(msg, sizeof(msg),
-			 "Replaces HiBy's bootloader with the one in %s on the card, which adds USB fastboot (hold Play/Pause at "
+			 "Replaces HiBy's bootloader with the one in %s on the card, which adds USB fastboot (hold Volume down at "
 			 "power-on). The partition table is kept and the old bootloader is saved on the card. If this write fails "
 			 "the player cannot start without Ingenic's USB boot tool.",
 			 bootloader_zip_name());

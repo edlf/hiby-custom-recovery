@@ -441,7 +441,7 @@ static void *worker(void *arg) {
 			zees_cached = -1;
 			free(first_orig);
 			first_orig = NULL;
-			finish(BL_DONE, "Zee's bootloader is installed%s. Fastboot: hold Play/Pause at power-on, or use "
+			finish(BL_DONE, "Zee's bootloader is installed%s. Fastboot: hold Volume down at power-on, or use "
 							"\"Reboot to fastboot\".",
 				   table_fixed ? ", and the partition table's second \"rootfs\" is now \"rootfs2\"" : "");
 			goto out;

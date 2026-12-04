@@ -99,7 +99,7 @@ The output is:
 
 ## Flashing
 
-Start Zee's bootloader in fastboot (hold **Play/Pause** at power-on), then
+Start Zee's bootloader in fastboot (hold **Volume down** at power-on), then
 flash **both** files together (`./flash_recovery.sh` does it):
 
 ```sh
