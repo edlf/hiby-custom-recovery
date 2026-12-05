@@ -231,7 +231,9 @@ static void log_supplies(void) {
 
 // Chosen as the player does it (system.c): the first battery reporting a
 // level above 0, a 0 only when none does -- some kernels have a second
-// battery node that answers 0 to everything. A 0 from a battery whose own
+// battery node that answers 0 to everything. A CW2015 with a level wins over
+// any other: the AXP2101's own gauge never moves (stock keeps its battery
+// voltage measurement off). A 0 from a battery whose own
 // voltage says otherwise (over 3.6 V) is taken as no reading at all: a gauge
 // that has not settled, or the wrong node, must not block an update.
 void battery_read(battery_t *out) {
@@ -248,6 +250,7 @@ void battery_read(battery_t *out) {
 	}
 	struct dirent *e;
 	char path[300], buf[32], zero_from[64] = "";
+	bool from_cw2015 = false;
 	while ((e = readdir(d))) {
 		if (e->d_name[0] == '.') {
 			continue;
@@ -258,8 +261,10 @@ void battery_read(battery_t *out) {
 		}
 		if (strcmp(buf, "Battery") == 0) {
 			int v = supply_capacity(e->d_name);
-			if (v > 0 && out->capacity <= 0) {
+			bool cw2015 = strncmp(e->d_name, "cw2015", 6) == 0;
+			if (v > 0 && (out->capacity <= 0 || (cw2015 && !from_cw2015))) {
 				out->capacity = v;
+				from_cw2015 = cw2015;
 			} else if (v == 0 && out->capacity < 0) {
 				out->capacity = 0;
 				snprintf(zero_from, sizeof(zero_from), "%s", e->d_name);
