@@ -12,13 +12,14 @@
 // Zee's bootloader, and otherwise offers to install it (on the models where
 // that is allowed, model.h) from the microSD card: the recovery carries no
 // bootloader. The card's top folder must hold the release zip build_uboot.sh
-// makes, u-boot-hiby_<model>.zip; its u-boot-hiby_<model>.bin (the base
-// image, partition table area blank) is taken.
+// makes, u-boot-hiby_<model>.zip; its u-boot-hiby_<model>.bin (the image
+// with the partition table of partitions/<model>.txt) is taken.
 //
 // The install, on a worker thread:
 //   1. the image from the zip: its size and CRC32 as the zip records them
 //      (checked here: busybox unzip only checks compressed entries), SPL
-//      header magic, fits the partition, its partition table area blank
+//      header magic, fits the partition, its partition table area blank or
+//      the bundled table (below)
 //   2. the partition as it is: read whole; refused unless it has a partition
 //      table ("nand" at 0x5800) and no bad block
 //   3. the player's table (0x5800-0x5bff) is checked against the one

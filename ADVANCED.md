@@ -213,16 +213,16 @@ start the system. That's why the menu shows **Install fastboot** instead.
 
 The recovery carries no bootloader. The image comes from
 `u-boot-hiby_<model>.zip` (`output/<model>/`, made by `build_uboot.sh`) in
-the top folder of the card: its entry `u-boot-hiby_<model>.bin`, the base
-image with a blank partition table area. `pack_recovery.sh` only puts the
+the top folder of the card: its entry `u-boot-hiby_<model>.bin`, the image
+with the partition table of `partitions/<model>.txt`. `pack_recovery.sh` only puts the
 table of `partitions/<model>.txt` in the root fs, as
 `/usr/share/zees-recovery/partition-table.bin`, plus its md5.
 
 The install:
 
 1. Unpacks the image from the card's zip into RAM and checks it: size and
-   CRC32 as the zip records them, then SPL header magic, size and blank table
-   area. The CRC catches a damaged copy, not a wrong or untrusted build.
+   CRC32 as the zip records them, then SPL header magic, size and table
+   area: blank, or the same bytes as the bundled table. The CRC catches a damaged copy, not a wrong or untrusted build.
 2. Reads the whole `uboot` partition. Refuses if there's no partition table
    (`nand` at 0x5800) or a bad block.
 3. Checks the player's partition table (0x5800–0x5bff) against the bundled
@@ -232,9 +232,9 @@ The install:
    root fs (partition 4) `rootfs` again, so `rootfs` is there twice. It was
    `rootfs2` before 2.0, and is on the R3 Pro II; HiBy's own OTA scripts
    look it up by that name. That entry is renamed `rootfs2`, every other
-   byte of the table is kept (`src/parttable.c`). The table goes into the
-   image, so for a stock player the result equals
-   `u-boot-hiby_<model>-withparts.bin`.
+   byte of the table is kept (`src/parttable.c`). The player's table goes
+   into the image in place of the image's own, so for a stock player the
+   result equals `u-boot-hiby_<model>.bin`.
 4. Saves the old partition to the card as `uboot-backup-N.bin`, if a card
    is present.
 5. Erases, writes, reads back and compares. On a mismatch it writes once

@@ -368,9 +368,18 @@ static void *worker(void *arg) {
 		finish(BL_FAILED, "The card's image does not start with an SPL. Nothing was changed.");
 		goto out;
 	}
-	for (int i = 0; i < PART_TABLE_LEN; i++) {
-		if (img[PART_TABLE_OFF + i] != 0xff) {
-			finish(BL_FAILED, "The card's image carries a partition table of its own (the -withparts one?). Nothing was changed.");
+	// The image's own table, if any, must be the bundled one (both come from
+	// partitions/<model>.txt); the player's table is what gets written anyway.
+	{
+		bool blank = true;
+		for (int i = 0; i < PART_TABLE_LEN; i++) {
+			if (img[PART_TABLE_OFF + i] != 0xff) {
+				blank = false;
+				break;
+			}
+		}
+		if (!blank && memcmp(img + PART_TABLE_OFF, want_table, PART_TABLE_LEN) != 0) {
+			finish(BL_FAILED, "The card's image carries a partition table that is not this player's. Nothing was changed.");
 			goto out;
 		}
 	}
