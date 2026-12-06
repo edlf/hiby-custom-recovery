@@ -20,6 +20,7 @@ static const char *const FSTYPES[] = {"vfat", "exfat"};
 
 static bool mounted_here;
 static bool exported; // on USB mass storage: the PC's
+static bool writes_blocked; // a repair was skipped: see storage_block_writes()
 static char cur_mnt[256]; // where the card is mounted, "" when it is not
 
 static int remount(const char *dir, bool rw) {
@@ -130,7 +131,18 @@ int storage_mount(int timeout_s, char *mnt, size_t mnt_size) {
 	return -1;
 }
 
+void storage_block_writes(bool block) {
+	writes_blocked = block;
+	LOG("storage: writing to the card %s", block ? "blocked until it is repaired" : "allowed");
+}
+
+bool storage_writes_blocked(void) { return writes_blocked; }
+
 int storage_set_writable(bool rw) {
+	if (rw && writes_blocked) {
+		LOG("storage: the card was not repaired, so it stays read-only");
+		return -1;
+	}
 	if (!cur_mnt[0]) {
 		LOG("storage: no card mounted to make %s", rw ? "writable" : "read-only");
 		return -1;
@@ -188,13 +200,14 @@ void storage_unexport(void) { exported = false; }
 
 bool storage_exported(void) { return exported; }
 
-// The exFAT boot sector's VolumeDirty bit (VolumeFlags, little-endian at
-// offset 106, bit 1), after the "EXFAT   " file system name at offset 3.
-static bool exfat_dirty(const unsigned char *boot) {
+// An exFAT boot sector: the "EXFAT   " file system name at offset 3. Its
+// VolumeDirty bit is bit 1 of VolumeFlags, little-endian at offset 106.
+static bool exfat_volume(const unsigned char *boot, bool *dirty) {
 	if (memcmp(boot + 3, "EXFAT   ", 8) != 0) {
 		return false;
 	}
-	return ((boot[106] | (unsigned)boot[107] << 8) & 0x0002) != 0;
+	*dirty = ((boot[106] | (unsigned)boot[107] << 8) & 0x0002) != 0;
+	return true;
 }
 
 // A FAT12/16/32 boot sector's FAT_STATE_DIRTY bit (0x01 in its state byte),
@@ -205,7 +218,7 @@ static bool exfat_dirty(const unsigned char *boot) {
 // the older 0x28) comes after it. The BPB checks keep a partition table -- the
 // card's whole disk, read after its first partition -- and an exFAT boot
 // sector (zeros where the BPB would be) from passing for one.
-static bool fat_dirty(const unsigned char *boot) {
+static bool fat_volume(const unsigned char *boot, bool *dirty) {
 	unsigned bps = boot[11] | (unsigned)boot[12] << 8;
 	unsigned spc = boot[13];
 	unsigned reserved = boot[14] | (unsigned)boot[15] << 8;
@@ -217,26 +230,27 @@ static bool fat_dirty(const unsigned char *boot) {
 		return false;
 	}
 	unsigned state = (boot[22] | boot[23]) == 0 ? 65 : 37;
-	if (boot[state + 1] != 0x29 && boot[state + 1] != 0x28) {
-		return false;
-	}
-	return (boot[state] & 0x01) != 0;
+	// Without an extended BPB there is no state byte: a FAT volume, never
+	// marked dirty.
+	bool ext = boot[state + 1] == 0x29 || boot[state + 1] == 0x28;
+	*dirty = ext && (boot[state] & 0x01) != 0;
+	return true;
 }
 
 // What repairs a card left dirty, and how its exit status reads.
 typedef struct {
 	const char *fs;   // for the log
 	const char *prog; // the fsck
-	const char *opt;  // answer everything, nobody is there to
+	const char *opt;  // answer everything: the user agreed to the repair as a whole
 	bool fat;         // fsck.fat's exit status, not fsck.exfat's
 } card_fsck_t;
 
 static const card_fsck_t FSCK_EXFAT = {"exFAT", "/usr/sbin/fsck.exfat", "-y", false};
 static const card_fsck_t FSCK_FAT = {"FAT", "/sbin/fsck.fat", "-a", true};
 
-// The repair dev needs, or NULL for a clean card or a file system this does
-// not check. A clean card costs one 512-byte read.
-static const card_fsck_t *dirty_fsck(const char *dev) {
+// The fsck for dev's file system, with whether it is marked dirty, or NULL
+// for one this does not check (or no volume at all). One 512-byte read.
+static const card_fsck_t *volume_fsck(const char *dev, bool *dirty) {
 	int fd = open(dev, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
 		return NULL;
@@ -247,62 +261,97 @@ static const card_fsck_t *dirty_fsck(const char *dev) {
 	if (got != (ssize_t)sizeof(boot)) {
 		return NULL;
 	}
-	if (exfat_dirty(boot)) {
+	if (exfat_volume(boot, dirty)) {
 		return &FSCK_EXFAT;
 	}
-	if (fat_dirty(boot)) {
+	if (fat_volume(boot, dirty)) {
 		return &FSCK_FAT;
 	}
 	return NULL;
 }
 
-void storage_check_dirty(int timeout_s, void (*notice)(bool repairing)) {
+// The first card node holding an exFAT or FAT volume, in CANDIDATES' order
+// (the partition before the whole disk).
+static const char *card_volume(const card_fsck_t **fsck, bool *dirty) {
+	for (size_t i = 0; i < sizeof(CANDIDATES) / sizeof(CANDIDATES[0]); i++) {
+		if (access(CANDIDATES[i], F_OK) != 0) {
+			continue;
+		}
+		*fsck = volume_fsck(CANDIDATES[i], dirty);
+		if (*fsck) {
+			return CANDIDATES[i];
+		}
+	}
+	return NULL;
+}
+
+bool storage_card_dirty(int timeout_s) {
 	char mnt[256];
 	if (find_existing(mnt, sizeof(mnt)) == 0) {
-		return; // somebody else's mount: not checked under it
+		return false; // somebody else's mount: not checked under it
 	}
 	for (int waited = 0; waited <= timeout_s * 10; waited++) {
-		bool any = false;
-		for (size_t i = 0; i < sizeof(CANDIDATES) / sizeof(CANDIDATES[0]); i++) {
-			const char *dev = CANDIDATES[i];
-			if (access(dev, F_OK) != 0) {
-				continue;
-			}
-			any = true;
-			const card_fsck_t *fsck = dirty_fsck(dev);
-			if (!fsck) {
-				continue;
+		if (storage_card_present()) {
+			const card_fsck_t *fsck;
+			bool dirty = false;
+			const char *dev = card_volume(&fsck, &dirty);
+			if (!dev || !dirty) {
+				return false; // the card is there and nothing on it is dirty
 			}
 			if (access(fsck->prog, X_OK) != 0) {
-				LOG("storage: %s (%s) was not unmounted cleanly and there is no %s", dev, fsck->fs,
-					fsck->prog);
-				return;
+				LOG("storage: %s (%s) was not unmounted cleanly and there is no %s", dev, fsck->fs, fsck->prog);
+				return false;
 			}
-			LOG("storage: %s (%s) was not unmounted cleanly; repairing it", dev, fsck->fs);
-			if (notice) {
-				notice(true);
-			}
-			int rc = run("%s %s %s", fsck->prog, fsck->opt, dev);
-			const char *how;
-			if (fsck->fat) {
-				// fsck.fat: 0 nothing changed, 1 repaired -- clearing the
-				// dirty bit is a change, so a dirty card nearly always gets 1
-				// -- or stopped by an error it could not get past (its output
-				// says which), 2 usage.
-				how = rc == 0 ? "found nothing wrong" : rc == 1 ? "repaired it" : "could not repair it";
-			} else {
-				// fsck.exfat: 0 clean, 1 errors corrected, 4 errors left, 8 failed.
-				how = rc == 0 ? "found nothing wrong" : rc == 1 ? "corrected errors" : "could not repair it";
-			}
-			LOG("storage: %s: %s %s (%d)", dev, fsck->prog, how, rc);
-			if (notice) {
-				notice(false);
-			}
-			return;
-		}
-		if (any) {
-			return; // the card is there and nothing on it is dirty
+			LOG("storage: %s (%s) was not unmounted cleanly", dev, fsck->fs);
+			return true;
 		}
 		usleep(100 * 1000);
 	}
+	return false;
+}
+
+int storage_repair(void) {
+	if (exported) {
+		LOG("storage: the card is on USB, not repaired here");
+		return -1;
+	}
+	const card_fsck_t *fsck;
+	bool dirty = false;
+	const char *dev = card_volume(&fsck, &dirty);
+	if (!dev) {
+		LOG("storage: no exFAT or FAT card to repair");
+		return -1;
+	}
+	if (access(fsck->prog, X_OK) != 0) {
+		LOG("storage: no %s to repair %s", fsck->prog, dev);
+		return -1;
+	}
+	// fsck works on the device, not through a mount.
+	storage_unmount();
+	char mnt[256];
+	if (find_existing(mnt, sizeof(mnt)) == 0 && umount(mnt) != 0) {
+		LOG("storage: umount %s: %s", mnt, strerror(errno));
+		return -1;
+	}
+
+	LOG("storage: repairing %s (%s%s)", dev, fsck->fs, dirty ? ", not unmounted cleanly" : "");
+	int rc = run("%s %s %s", fsck->prog, fsck->opt, dev);
+	bool ok;
+	const char *how;
+	if (fsck->fat) {
+		// fsck.fat: 0 nothing changed, 1 repaired -- clearing the dirty bit
+		// is a change, so a dirty card nearly always gets 1 -- or stopped by
+		// an error it could not get past (its output says which), 2 usage.
+		ok = rc == 0 || rc == 1;
+		how = rc == 0 ? "found nothing wrong" : rc == 1 ? "repaired it" : "could not repair it";
+	} else {
+		// fsck.exfat: 0 clean, 1 errors corrected, 4 errors left, 8 failed.
+		ok = rc == 0 || rc == 1;
+		how = rc == 0 ? "found nothing wrong" : rc == 1 ? "corrected errors" : "could not repair it";
+	}
+	LOG("storage: %s: %s %s (%d)", dev, fsck->prog, how, rc);
+	if (ok && writes_blocked) {
+		storage_block_writes(false);
+	}
+	return ok ? 0 : 1;
 }

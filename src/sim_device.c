@@ -594,10 +594,38 @@ void storage_unexport(void) { sim_exported = false; }
 bool storage_exported(void) { return sim_exported; }
 const char *storage_card_disk(void) { return storage_card_present() ? "/dev/mmcblk0" : NULL; }
 
-void storage_check_dirty(int timeout_s, void (*notice)(bool repairing)) {
+// The simulator's card is a folder; it is "dirty" while a file named sd_dirty
+// sits beside it, which a repair removes.
+static bool sim_writes_blocked;
+
+bool storage_card_dirty(int timeout_s) {
 	(void)timeout_s;
-	(void)notice; // the simulator's card is a folder: never dirty
+	char p[512];
+	sim_path(p, sizeof(p), "sd_dirty");
+	return storage_card_present() && access(p, F_OK) == 0;
 }
+
+int storage_repair(void) {
+	if (sim_exported || !storage_card_present()) {
+		return -1;
+	}
+	LOG("sim: repairing the card");
+	sleep(2); // something to watch
+	char p[512];
+	sim_path(p, sizeof(p), "sd_dirty");
+	remove(p);
+	if (sim_writes_blocked) {
+		storage_block_writes(false);
+	}
+	return 0;
+}
+
+void storage_block_writes(bool block) {
+	sim_writes_blocked = block;
+	LOG("sim: writing to the card %s", block ? "blocked until it is repaired" : "allowed");
+}
+
+bool storage_writes_blocked(void) { return sim_writes_blocked; }
 
 int storage_mount(int timeout_s, char *mnt, size_t mnt_size) {
 	(void)timeout_s;
@@ -614,7 +642,13 @@ int storage_mount(int timeout_s, char *mnt, size_t mnt_size) {
 	return 0;
 }
 
-int storage_set_writable(bool rw) { return storage_card_present() ? sim_card_mode(rw) : -1; }
+int storage_set_writable(bool rw) {
+	if (rw && sim_writes_blocked) {
+		LOG("sim: the card was not repaired, so it stays read-only");
+		return -1;
+	}
+	return storage_card_present() ? sim_card_mode(rw) : -1;
+}
 
 void storage_unmount(void) {
 	if (storage_card_present()) {

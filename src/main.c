@@ -55,51 +55,6 @@ static void pan_after_render(lv_event_t *e) {
 }
 #endif
 
-#ifndef HOST_BUILD
-// The card being repaired at start-up (storage_check_dirty()): a page of text
-// in the recovery's colours, drawn and lit before the fsck runs, since the
-// menu does not exist yet and the backlight is still off. It goes when the
-// repair is over and the menu is built over the same screen.
-static lv_display_t *notice_disp;
-static lv_obj_t *repair_notice;
-
-static void card_repair_notice(bool repairing) {
-	if (!repairing) {
-		if (repair_notice) {
-			lv_obj_delete(repair_notice);
-			repair_notice = NULL;
-		}
-		return;
-	}
-	repair_notice = lv_obj_create(lv_screen_active());
-	lv_obj_remove_style_all(repair_notice);
-	lv_obj_set_size(repair_notice, LV_PCT(100), LV_PCT(100));
-	lv_obj_set_style_bg_color(repair_notice, S.bg, 0);
-	lv_obj_set_style_bg_opa(repair_notice, LV_OPA_COVER, 0);
-	lv_obj_set_style_pad_all(repair_notice, 30, 0);
-	lv_obj_set_flex_flow(repair_notice, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(repair_notice, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_row(repair_notice, 16, 0);
-
-	lv_obj_t *title = lv_label_create(repair_notice);
-	lv_obj_set_width(title, LV_PCT(100));
-	lv_obj_set_style_text_font(title, F32, 0);
-	lv_obj_set_style_text_color(title, S.text, 0);
-	lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-	lv_label_set_text(title, "Repairing the microSD card");
-
-	lv_obj_t *note = lv_label_create(repair_notice);
-	lv_obj_set_width(note, LV_PCT(100));
-	lv_obj_set_style_text_font(note, F20, 0);
-	lv_obj_set_style_text_color(note, S.dim, 0);
-	lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
-	lv_label_set_text(note, "It was not removed safely last time. This can take a few minutes; please wait.");
-
-	lv_refr_now(notice_disp);
-	usleep(100 * 1000); // the panel's wait before the backlight, as below
-	device_backlight_on();
-}
-#endif
 
 int main(int argc, char **argv) {
 	(void)argc;
@@ -141,8 +96,7 @@ int main(int argc, char **argv) {
 
 	style_init();
 	lv_indev_t *keys = input_init(disp);
-	notice_disp = disp;
-	storage_check_dirty(3, card_repair_notice);
+	// A card left dirty is asked about by the first page (ui.c).
 	ui_init(disp, keys);
 	// No boot logo lights the panel any more (pack_recovery.sh): the
 	// backlight comes on once the menu is on the screen (drawn and panned

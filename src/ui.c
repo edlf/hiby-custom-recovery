@@ -35,6 +35,8 @@ static void show_main(void);
 static void show_advanced(void);
 static void show_browser(void);
 static bool battery_ok(void);
+static bool battery_low(int *percent);
+static bool writes_ok(const char *title);
 
 // ---------------------------------------------------------------------------
 // Building blocks
@@ -392,7 +394,8 @@ static void start_bootloader(void) {
 }
 
 static void confirm_bootloader(void) {
-	if (!battery_ok()) {
+	// It saves the old bootloader to the card first.
+	if (!writes_ok("Install fastboot") || !battery_ok()) {
 		return;
 	}
 	char msg[512];
@@ -457,6 +460,9 @@ static void backup_all(void) { start_backup(true); }
 static void backup_no_userdata(void) { start_backup(false); }
 
 static void show_backup(void) {
+	if (!writes_ok("Back up partitions")) {
+		return;
+	}
 	page("Back up partitions");
 	label(scr,
 		  "Copies the flash partitions, raw, to a new zees-backup folder on the card, with md5sums.txt to check "
@@ -858,6 +864,9 @@ static void refresh_status(lv_timer_t *t) {
 	lv_label_set_text_fmt(lbl_boot, "Next boot: %s", boot_target_name(bt));
 	char card[48];
 	card_status(card, sizeof(card));
+	if (storage_card_present() && storage_writes_blocked()) {
+		snprintf(card + strlen(card), sizeof(card) - strlen(card), ", not repaired");
+	}
 	lv_label_set_text_fmt(lbl_card, "Card: %s", card);
 	battery_t b;
 	battery_read(&b);
@@ -866,16 +875,35 @@ static void refresh_status(lv_timer_t *t) {
 	}
 }
 
-// False, with the reason on screen, when the battery is too low for an
-// update.
-static bool battery_ok(void) {
+// True when the battery is known to be under MIN_BATTERY_PCT and not
+// charging; `percent` gets the level. An unknown level is not low.
+static bool battery_low(int *percent) {
 	battery_t b;
 	battery_read(&b);
-	if (b.capacity >= 0 && b.capacity < MIN_BATTERY_PCT && !b.charging) {
+	*percent = b.capacity;
+	return b.capacity >= 0 && b.capacity < MIN_BATTERY_PCT && !b.charging;
+}
+
+// False, with the reason on screen, when the battery is too low for an
+// update or a card repair.
+static bool battery_ok(void) {
+	int percent;
+	if (battery_low(&percent)) {
 		char msg[128];
-		snprintf(msg, sizeof(msg), "The battery is at %d%%. Charge it to %d%% or plug in USB first.", b.capacity,
+		snprintf(msg, sizeof(msg), "The battery is at %d%%. Charge it to %d%% or plug in USB first.", percent,
 				 MIN_BATTERY_PCT);
 		show_message("Battery low", msg);
+		return false;
+	}
+	return true;
+}
+
+// False, with the reason on screen, when the card may not be written: a
+// repair was skipped (storage_block_writes()).
+static bool writes_ok(const char *title) {
+	if (storage_writes_blocked()) {
+		show_message(title, "The microSD card was not repaired, so nothing is written to it. Repair it first: "
+							"Advanced, Repair microSD card.");
 		return false;
 	}
 	return true;
@@ -1057,6 +1085,107 @@ static void adb(void) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Repairing the card
+//
+// At start-up a card left dirty is not repaired without asking: the question
+// comes before the menu (or the automatic update), and the same repair is in
+// the Advanced menu. Under MIN_BATTERY_PCT without a charger it is not
+// offered. A card that is not repaired is used read-only for reading only:
+// backups and the old bootloader's copy are refused (writes_ok()).
+
+static action_fn after_repair; // where the start-up question or the repair leads
+
+static void repair_continue(void) {
+	action_fn next = after_repair ? after_repair : show_main;
+	after_repair = NULL;
+	back_to = NULL; // the question's Power-is-Skip ends with it
+	next();
+}
+
+// Runs fsck with its page on screen. It blocks the interface for as long as
+// it takes, which is the point: nothing here can power the player off or
+// start anything else meanwhile.
+static void run_repair(void) {
+	page("Repairing the microSD card");
+	back_allowed = false;
+	label(scr, "Do not turn the player off or remove the card.", F24, S.warn);
+	label(scr, "This can take a few minutes; please wait.", F24, S.text);
+	lv_refr_now(NULL);
+
+	int rc = storage_repair();
+
+	page(rc == 0 ? "Card repaired" : "Card not repaired");
+	back_allowed = false;
+	if (rc == 0) {
+		label(scr, "The microSD card was checked and repaired.", F24, S.ok);
+	} else {
+		storage_block_writes(true);
+		label(scr,
+			  rc > 0 ? "The repair could not fix everything. The card can still be read, but nothing is written "
+					   "to it: try again, or repair it on a computer."
+					 : "The card could not be checked; see the log. It can still be read, but nothing is written "
+					   "to it.",
+			  F24, S.err);
+	}
+	lv_group_focus_obj(button_primary(scr, "Continue", repair_continue));
+}
+
+static void repair_skip(void) {
+	LOG("card: repair skipped, the card stays read-only");
+	storage_block_writes(true);
+	repair_continue();
+}
+
+// The start-up question, for a card marked dirty.
+static void show_card_question(void) {
+	int percent;
+	if (battery_low(&percent)) {
+		LOG("card: not repaired, the battery is at %d%%", percent);
+		storage_block_writes(true);
+		page("Cannot repair the card");
+		back_allowed = false;
+		char msg[320];
+		snprintf(msg, sizeof(msg),
+				 "The microSD card was not removed safely last time, but the battery is at %d%%. Charge it to %d%% "
+				 "or plug in USB, then use Advanced, Repair microSD card. Until then the card is only read: "
+				 "backups are off.",
+				 percent, MIN_BATTERY_PCT);
+		label(scr, msg, F24, S.text);
+		lv_group_focus_obj(button_primary(scr, "Continue", repair_continue));
+		return;
+	}
+	page("Repair the microSD card?");
+	back_to = repair_skip; // Power: Skip
+	label(scr,
+		  "It was not removed safely last time. The repair can take a few minutes. If you skip it, the card is only "
+		  "read: backups are off until it is repaired (Advanced, Repair microSD card).",
+		  F24, S.text);
+	lv_obj_t *repair = button_primary(scr, "Repair", run_repair);
+	button(scr, "Skip", repair_skip, false);
+	lv_group_focus_obj(repair);
+}
+
+// From the Advanced menu: the same repair, asked for.
+static void repair_from_menu(void) {
+	if (!battery_ok()) {
+		return;
+	}
+	after_repair = show_advanced;
+	run_repair();
+}
+
+static void confirm_repair(void) {
+	if (!storage_card_present()) {
+		show_message("Repair microSD card", "There is no card.");
+		return;
+	}
+	confirm("Repair microSD card",
+			"Checks the card's file system and repairs what it finds. This can take a few minutes; do not turn the "
+			"player off or remove the card meanwhile.",
+			"Repair", repair_from_menu);
+}
+
 static void show_main(void) {
 	page("Zee's Recovery");
 	lv_obj_set_style_text_color(lv_obj_get_child(scr, 0), S.accent_text, 0); // the title, in the accent
@@ -1118,6 +1247,7 @@ static void show_advanced(void) {
 	row(scr, "Wipe OTA partition", wipe_ota, true);
 	row(scr, "Start ADB", adb, false);
 	if (storage_card_present()) {
+		row(scr, "Repair microSD card", confirm_repair, true);
 		row(scr, "USB storage", show_usb_storage, true);
 	}
 	button(scr, "Back", show_main, false);
@@ -1191,9 +1321,11 @@ void ui_init(lv_display_t *disp, lv_indev_t *keys) {
 	if (keys) {
 		lv_indev_set_group(keys, group);
 	}
-	if (bootflag_read() == BOOT_RECOVERY) {
-		show_auto_update();
+	action_fn start = bootflag_read() == BOOT_RECOVERY ? show_auto_update : show_main;
+	if (storage_card_dirty(3)) {
+		after_repair = start;
+		show_card_question();
 	} else {
-		show_main();
+		start();
 	}
 }

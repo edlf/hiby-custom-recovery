@@ -29,21 +29,34 @@ long long storage_card_size(void);
 int storage_mount(int timeout_s, char *mnt, size_t mnt_size);
 
 // Remounts the mounted card read-write (true) or read-only (false). 0 on
-// success. Going back to read-only syncs first; files open for writing must
-// be closed by then.
+// success; read-write is refused while storage_writes_blocked(). Going back
+// to read-only syncs first; files open for writing must be closed by then.
 int storage_set_writable(bool rw);
 
 void storage_unmount(void);
 
 // A card left dirty -- an exFAT or FAT volume that was not unmounted cleanly,
-// which the player's system does after a power cut or a hang -- is checked
-// and repaired with fsck.exfat or fsck.fat before anything here reads it,
-// since a damaged directory can make the .upt files and backups on it
-// unreadable. Waits up to timeout_s for the card's node. `notice` (may be
-// NULL) is called with true before the repair starts and false once it is
-// over; nothing is called for a clean card, another file system or no card. Run once, at start-up: this app only
+// which the player's system does after a power cut or a hang -- may have a
+// damaged directory that makes the .upt files and backups on it unreadable.
+// The user is asked at start-up whether to repair it (ui.h); this app only
 // ever mounts the card read-only, so it cannot leave it dirty itself.
-void storage_check_dirty(int timeout_s, void (*notice)(bool repairing));
+
+// True when the card holds an exFAT or FAT volume marked dirty, and there is
+// an fsck for it. Waits up to timeout_s for the card's node. One 512-byte
+// read; false for a card mounted by someone else.
+bool storage_card_dirty(int timeout_s);
+
+// Checks and repairs the card's exFAT or FAT volume with fsck.exfat or
+// fsck.fat, dirty or not, unmounting it first. Blocks for as long as fsck
+// takes, which can be minutes. 0 repaired or nothing wrong (which also lifts
+// storage_block_writes()), 1 fsck could not repair it, -1 nothing was run (no
+// card, another file system, no fsck, the card on USB).
+int storage_repair(void);
+
+// After a skipped repair: storage_set_writable(true) refuses, so nothing here
+// writes to a card that may be damaged. A successful storage_repair() lifts it.
+void storage_block_writes(bool block);
+bool storage_writes_blocked(void);
 
 // USB mass storage (device.h): the card goes to the PC. storage_export()
 // unmounts it wherever it is mounted (0 when nothing is left mounted);
