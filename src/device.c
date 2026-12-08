@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <mtd/mtd-user.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -377,6 +378,34 @@ int userdata_release(int num) {
 
 static int uboot_dev(char *dev, size_t size) { return mtd_find("uboot", dev, size) == 0 ? 0 : -1; }
 
+// The kernel write protects the uboot blocks at boot (the SPI NAND driver's
+// boot_protect attribute, on chips that can). Every write there lifts it
+// first and puts it back after. No attribute: nothing guards them.
+#define BOOT_PROTECT_GLOB "/sys/bus/platform/devices/*/boot_protect"
+
+static int boot_protect(bool on) {
+	glob_t g;
+	if (glob(BOOT_PROTECT_GLOB, 0, NULL, &g) != 0) {
+		return 0;
+	}
+	int rc = 0;
+	for (size_t i = 0; i < g.gl_pathc; i++) {
+		int fd = open(g.gl_pathv[i], O_WRONLY);
+		if (fd < 0 || write(fd, on ? "1" : "0", 1) != 1) {
+			LOG("uboot: %s: cannot write %d (%s)", g.gl_pathv[i], on, strerror(errno));
+			rc = -1;
+		}
+		if (fd >= 0) {
+			close(fd);
+		}
+	}
+	globfree(&g);
+	if (rc == 0) {
+		LOG("uboot: write protection %s", on ? "back on" : "lifted");
+	}
+	return rc;
+}
+
 int uboot_part_read(uint8_t *buf, size_t len) {
 	char dev[32];
 	int num = mtd_find("uboot", dev, sizeof(dev));
@@ -396,10 +425,12 @@ int uboot_part_write(const char *file) {
 	if (uboot_dev(dev, sizeof(dev)) != 0) {
 		return -1;
 	}
-	if (run("flash_erase %s 0 0", dev) != 0) {
+	if (boot_protect(false) != 0) {
 		return -1;
 	}
-	return run("nandwrite -p %s %s", dev, shq(file, q, sizeof(q))) == 0 ? 0 : -1;
+	int rc = run("flash_erase %s 0 0", dev) == 0 && run("nandwrite -p %s %s", dev, shq(file, q, sizeof(q))) == 0 ? 0 : -1;
+	boot_protect(true);
+	return rc;
 }
 
 int uboot_part_bad_blocks(void) {
@@ -468,7 +499,7 @@ void device_leds_purple(void) {
 struct mtd_image_writer {
 	FILE *p;
 	long long size, sent;
-	bool failed;
+	bool failed, unprotected;
 };
 
 static void log_nandwrite(void) {
@@ -489,25 +520,38 @@ static void log_nandwrite(void) {
 mtd_image_writer_t *mtd_image_begin(int num, long long size, unsigned flags) {
 	char dev[32];
 	snprintf(dev, sizeof(dev), MTD_DEV_FMT, num);
+	char ub[32];
+	bool unprotect = mtd_find("uboot", ub, sizeof(ub)) == num;
+	if (unprotect && boot_protect(false) != 0) {
+		return NULL;
+	}
+	mtd_image_writer_t *w = NULL;
 	if (run("flash_erase %s 0 0 >/dev/null", dev) != 0) {
 		LOG("image: erasing %s failed", dev);
-		return NULL;
+		goto fail;
 	}
-	mtd_image_writer_t *w = calloc(1, sizeof(*w));
+	w = calloc(1, sizeof(*w));
 	if (!w) {
-		return NULL;
+		goto fail;
 	}
+	w->unprotected = unprotect;
 	char cmd[256];
 	snprintf(cmd, sizeof(cmd), "nandwrite%s%s -p --input-size=%lld %s - >" NANDWRITE_LOG " 2>&1",
 			 (flags & MTD_IMAGE_MARKBAD) ? " -m" : "", (flags & MTD_IMAGE_SKIP_FF) ? " -k" : "", size, dev);
 	LOG("image: %s", cmd);
 	w->p = popen(cmd, "w");
 	if (!w->p) {
-		free(w);
-		return NULL;
+		goto fail;
 	}
 	w->size = size;
 	return w;
+
+fail:
+	free(w);
+	if (unprotect) {
+		boot_protect(true);
+	}
+	return NULL;
 }
 
 int mtd_image_write(mtd_image_writer_t *w, const void *buf, size_t len) {
@@ -529,6 +573,9 @@ int mtd_image_end(mtd_image_writer_t *w) {
 		LOG("image: nandwrite failed (status %d, %lld of %lld bytes sent)", st, w->sent, w->size);
 	}
 	log_nandwrite();
+	if (w->unprotected) {
+		boot_protect(true);
+	}
 	free(w);
 	return rc;
 }
