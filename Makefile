@@ -14,7 +14,7 @@
 #
 # The simulator's LVGL and FreeType are fetched here, under deps/ (not in
 # git), on first use:
-#   deps/lvgl/               LVGL $(LVGL_VER), cloned (the folder has to be
+#   deps/lvgl/               LVGL $(LVGL_REF), fetched (the folder has to be
 #                            called lvgl: sources include "lvgl/lvgl.h")
 #   build/host-freetype/     FreeType $(FT_VER), static, for the MiSans face
 #                            (src/style.c)
@@ -24,8 +24,23 @@ MODEL ?= r1
 
 DEPS = $(CURDIR)/deps
 LVGL_VER = 9.6.0
-# the commit tag v$(LVGL_VER) has to point to
-LVGL_COMMIT = 80ca777e37a2b176770726a02e07a6fb79ef0b39
+# Which LVGL the simulator fetches: inside sonix-tree, the one its Buildroot
+# package builds the device's recovery with (SONIX_LVGL_VERSION, a commit or a
+# tag), so the version is set in one place. On its own, this repository takes
+# the v$(LVGL_VER) tag.
+LVGL_TREE_MK = $(CURDIR)/../buildroot/package/sonix-lvgl/sonix-lvgl.mk
+ifneq ($(wildcard $(LVGL_TREE_MK)),)
+LVGL_REF := $(strip $(shell sed -n 's/^SONIX_LVGL_VERSION *= *//p' $(LVGL_TREE_MK)))
+ifeq ($(LVGL_REF),)
+$(error no SONIX_LVGL_VERSION in $(LVGL_TREE_MK))
+endif
+else
+LVGL_REF := v$(LVGL_VER)
+endif
+LVGL_URL = https://github.com/lvgl/lvgl.git
+# A commit is fetched alone (it has no name to clone by); a tag is fetched
+# with its name, so the check below can find it.
+LVGL_REFSPEC := $(if $(shell echo '$(LVGL_REF)' | grep -Ex '[0-9a-f]{40}'),$(LVGL_REF),refs/tags/$(LVGL_REF):refs/tags/$(LVGL_REF))
 LVGL_DIR ?= $(DEPS)/lvgl
 FT_VER = 2.13.3
 FT_SHA256 = 0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
@@ -57,13 +72,18 @@ endif
 # tampered clone stops the build.
 ifeq ($(filter clean distclean,$(MAKECMDGOALS)),)
 ifeq ($(wildcard $(LVGL_DIR)/lvgl.h),)
-$(info cloning LVGL v$(LVGL_VER) into $(LVGL_DIR))
-$(shell mkdir -p $(DEPS) && git clone -q --depth 1 -b v$(LVGL_VER) https://github.com/lvgl/lvgl.git $(LVGL_DIR) >&2)
+$(info fetching LVGL $(LVGL_REF) into $(LVGL_DIR))
+$(shell mkdir -p $(DEPS) && git init -q $(LVGL_DIR) && \
+	git -C $(LVGL_DIR) fetch -q --depth 1 $(LVGL_URL) $(LVGL_REFSPEC) && \
+	git -C $(LVGL_DIR) checkout -q FETCH_HEAD >&2)
 endif
 ifneq ($(origin LVGL_DIR),command line)
 LVGL_HAVE := $(shell git -C $(LVGL_DIR) rev-parse HEAD 2>/dev/null)
-ifneq ($(LVGL_HAVE),$(LVGL_COMMIT))
-$(error $(LVGL_DIR) is at '$(LVGL_HAVE)', not v$(LVGL_VER) ($(LVGL_COMMIT)): remove it (make distclean) to clone it again)
+LVGL_WANT := $(shell git -C $(LVGL_DIR) rev-parse -q --verify '$(LVGL_REF)^{commit}' 2>/dev/null)
+ifneq ($(LVGL_HAVE),$(LVGL_WANT))
+$(warning $(LVGL_DIR) is at '$(LVGL_HAVE)', not $(LVGL_REF).)
+$(warning In it: git fetch --depth 1 $(LVGL_URL) $(LVGL_REFSPEC) && git checkout FETCH_HEAD)
+$(error or remove it (make distclean) to fetch it again)
 endif
 endif
 endif
