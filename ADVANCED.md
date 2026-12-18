@@ -215,18 +215,23 @@ The recovery carries no bootloader. The image comes from
 `u-boot-hiby_<model>.zip` (`output/<model>/`, made by `build_uboot.sh`) in
 the top folder of the card: its entry `u-boot-hiby_<model>.bin`, the image
 with the partition table of `partitions/<model>.txt`. `pack_recovery.sh` only puts the
-table of `partitions/<model>.txt` in the root fs, as
-`/usr/share/zees-recovery/partition-table.bin`, plus its md5.
+partition tables in the root fs: `partitions/<model>.txt`'s as
+`/usr/share/zees-recovery/partition-table.bin`, and one
+`partition-table-<variant>.bin` for each `partitions/<model>-<variant>.txt`
+(the same player with another flash chip: `r1-w25n04kv`, the R1 with the
+512 MiB Winbond, whose `userdata` runs to the end of the chip), each with
+its md5.
 
 The install:
 
 1. Unpacks the image from the card's zip into RAM and checks it: size and
    CRC32 as the zip records them, then SPL header magic, size and table
-   area: blank, or the same bytes as the bundled table. The CRC catches a damaged copy, not a wrong or untrusted build.
+   area: blank, or the same bytes as one of the bundled tables. The CRC catches a damaged copy, not a wrong or untrusted build.
 2. Reads the whole `uboot` partition. Refuses if there's no partition table
    (`nand` at 0x5800) or a bad block.
 3. Checks the player's partition table (0x5800–0x5bff) against the bundled
-   one: the same partitions in the same order, with the same offsets,
+   ones, as U-Boot's fastboot checks a `uboot` image's table against the
+   player's; the first that matches is taken: the same partitions in the same order, with the same offsets,
    sizes, flags and manager, or nothing is written. Names must match too,
    except one: the R1's firmware 2.0 wrote a table that calls the recovery
    root fs (partition 4) `rootfs` again, so `rootfs` is there twice. It was
@@ -334,7 +339,7 @@ Reboot and power off quit the simulator.
 | `$SIM_DIR/data/` | what a factory reset empties |
 | `$SIM_DIR/mtd0` | the `uboot` partition; a stock stand-in is created if missing (copy `~/r1-mtd/mtd0` for the real one) |
 | `$SIM_DIR/mtd1` … `mtd6` | other partitions, created empty (sparse) if missing; link `~/r1-mtd/mtdN` for real data |
-| `$SIM_DIR/share/` | `partition-table.bin` (`build/parttable-<model>.bin` from `./build_uboot.sh`) with its `.md5` (just the md5 on one line). The bootloader zip goes in `$SIM_DIR/sd/` |
+| `$SIM_DIR/share/` | `partition-table.bin` (`build/parttable-<model>.bin` from `./build_uboot.sh`) with its `.md5` (just the md5 on one line), and any `partition-table-<variant>.bin` (`build/parttable-<model>-<variant>.bin`) with its `.md5`. The bootloader zip goes in `$SIM_DIR/sd/` |
 
 A restore writes `$SIM_DIR/mtdN`. If that's a link (to `~/r1-mtd`, say),
 it's replaced by a copy first, so your dump is never overwritten.

@@ -7,6 +7,7 @@
 #include "storage.h"
 
 #include <dirent.h>
+#include <glob.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -20,8 +21,13 @@
 #define SIGNATURE "ota:fastboot"
 #define PART_TABLE_OFF PT_OFF
 #define PART_TABLE_LEN PT_LEN
-// The expected partition table, from partitions/<model>.txt (pack_recovery.sh)
+// The expected partition tables (pack_recovery.sh): partition-table.bin from
+// partitions/<model>.txt, then partition-table-<variant>.bin from each
+// partitions/<model>-<variant>.txt (the same player with another flash chip,
+// as r1-w25n04kv, the 512 MiB Winbond), each with its .md5
 #define TABLE_FILE "partition-table.bin"
+#define TABLE_GLOB "partition-table-*.bin"
+#define MAX_TABLES 8
 #define TMP_IMAGE "/tmp/zees-uboot.bin"
 #define TMP_ORIG "/tmp/zees-uboot-orig.bin"
 #define TMP_CARD "/tmp/zees-uboot-card.bin" // the image out of the zip
@@ -215,6 +221,43 @@ static uint8_t *load_checked(const char *path, const char *md5_path, size_t *len
 	return buf;
 }
 
+// The bundled tables (TABLE_FILE first, then the TABLE_GLOB ones), each
+// PART_TABLE_LEN bytes, md5 checked; names gets each file's name. Returns how
+// many, or -1 when one is missing or corrupt (all freed then).
+static int load_tables(uint8_t *tables[MAX_TABLES], char names[MAX_TABLES][64]) {
+	char paths[MAX_TABLES][512];
+	int n = 0;
+
+	table_path(paths[n++], sizeof(paths[0]), "");
+	char pattern[512];
+	snprintf(pattern, sizeof(pattern), "%s/" TABLE_GLOB, bootloader_dir());
+	glob_t g;
+	if (glob(pattern, 0, NULL, &g) == 0) {
+		for (size_t i = 0; i < g.gl_pathc && n < MAX_TABLES; i++) {
+			snprintf(paths[n++], sizeof(paths[0]), "%s", g.gl_pathv[i]);
+		}
+		globfree(&g);
+	}
+
+	for (int i = 0; i < n; i++) {
+		char md5_path[520];
+		size_t len = 0;
+		snprintf(md5_path, sizeof(md5_path), "%s.md5", paths[i]);
+		tables[i] = load_checked(paths[i], md5_path, &len);
+		const char *base = strrchr(paths[i], '/');
+		snprintf(names[i], 64, "%s", base ? base + 1 : paths[i]);
+		if (!tables[i] || len != PART_TABLE_LEN) {
+			LOG("bootloader: bundled table %s missing or corrupt", names[i]);
+			for (int j = 0; j <= i; j++) {
+				free(tables[j]);
+				tables[j] = NULL;
+			}
+			return -1;
+		}
+	}
+	return n;
+}
+
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
 
@@ -343,10 +386,11 @@ static void backup_to_card(const uint8_t *orig, size_t len) {
 
 static void *worker(void *arg) {
 	(void)arg;
-	uint8_t *img = NULL, *orig = NULL, *want_table = NULL;
-	size_t img_len = 0, table_len = 0;
+	uint8_t *img = NULL, *orig = NULL, *tables[MAX_TABLES] = {NULL};
+	char table_names[MAX_TABLES][64];
+	int ntables = 0;
+	size_t img_len = 0;
 	long long psize = 0;
-	char path[512], md5_path[520];
 	uint8_t table[PART_TABLE_LEN];
 	char why[160];
 	bool table_fixed = false;
@@ -357,10 +401,9 @@ static void *worker(void *arg) {
 		finish(BL_FAILED, "%s Nothing was changed.", why);
 		goto out;
 	}
-	table_path(path, sizeof(path), "");
-	table_path(md5_path, sizeof(md5_path), ".md5");
-	want_table = load_checked(path, md5_path, &table_len);
-	if (!want_table || table_len != PART_TABLE_LEN) {
+	ntables = load_tables(tables, table_names);
+	if (ntables < 1) {
+		ntables = 0;
 		finish(BL_FAILED, "The bundled partition table is missing or corrupt. Nothing was changed.");
 		goto out;
 	}
@@ -368,17 +411,20 @@ static void *worker(void *arg) {
 		finish(BL_FAILED, "The card's image does not start with an SPL. Nothing was changed.");
 		goto out;
 	}
-	// The image's own table, if any, must be the bundled one (both come from
-	// partitions/<model>.txt); the player's table is what gets written anyway.
+	// The image's own table, if any, must be one of the bundled ones (both
+	// come from partitions/); the player's table is what gets written anyway.
 	{
-		bool blank = true;
+		bool blank = true, known = false;
 		for (int i = 0; i < PART_TABLE_LEN; i++) {
 			if (img[PART_TABLE_OFF + i] != 0xff) {
 				blank = false;
 				break;
 			}
 		}
-		if (!blank && memcmp(img + PART_TABLE_OFF, want_table, PART_TABLE_LEN) != 0) {
+		for (int i = 0; i < ntables && !blank && !known; i++) {
+			known = memcmp(img + PART_TABLE_OFF, tables[i], PART_TABLE_LEN) == 0;
+		}
+		if (!blank && !known) {
 			finish(BL_FAILED, "The card's image carries a partition table that is not this player's. Nothing was changed.");
 			goto out;
 		}
@@ -409,20 +455,34 @@ static void *worker(void *arg) {
 		goto out;
 	}
 
-	// The player's table, as partitions/<model>.txt has it (parttable.h); the
-	// duplicated "rootfs" of the R1's firmware 2.0 is renamed "rootfs2".
+	// The player's table, as one of the bundled ones has it (parttable.h):
+	// the first that matches is taken. The duplicated "rootfs" of the R1's
+	// firmware 2.0 is renamed "rootfs2". On no match, why says how the
+	// player's differs from the first (partitions/<model>.txt).
 	phase("Checking the partition table");
-	switch (pt_check(orig + PART_TABLE_OFF, want_table, table, why, sizeof(why))) {
-	case PT_SAME:
-		LOG("bootloader: partition table %s", why);
-		break;
-	case PT_FIXED:
-		LOG("bootloader: partition table: %s", why);
-		table_fixed = true;
-		break;
-	case PT_MISMATCH:
-		finish(BL_FAILED, "The player's partition table is not the expected one: %s. Nothing was changed.", why);
-		goto out;
+	{
+		pt_result_t r = PT_MISMATCH;
+		char first_why[160] = "";
+		int i;
+		for (i = 0; i < ntables && r == PT_MISMATCH; i++) {
+			r = pt_check(orig + PART_TABLE_OFF, tables[i], table, why, sizeof(why));
+			if (i == 0) {
+				snprintf(first_why, sizeof(first_why), "%s", why);
+			}
+		}
+		switch (r) {
+		case PT_SAME:
+			LOG("bootloader: partition table %s (%s)", why, table_names[i - 1]);
+			break;
+		case PT_FIXED:
+			LOG("bootloader: partition table: %s (%s)", why, table_names[i - 1]);
+			table_fixed = true;
+			break;
+		case PT_MISMATCH:
+			finish(BL_FAILED, "The player's partition table is not an expected one: %s. Nothing was changed.",
+				   first_why);
+			goto out;
+		}
 	}
 	int bad = uboot_part_bad_blocks();
 	if (bad != 0) {
@@ -478,7 +538,9 @@ out:
 	unlink(TMP_ORIG);
 	free(img);
 	free(orig);
-	free(want_table);
+	for (int i = 0; i < ntables; i++) {
+		free(tables[i]);
+	}
 	return NULL;
 }
 
